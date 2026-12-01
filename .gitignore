@@ -1,5 +1,47 @@
+# --- raw / derived data: never tracked (Kaggle IEEE-CIS rules; data stays on the data machine) ---
+data/
+out/
+*.csv
+*.csv.gz
+*.parquet
+*.feather
+*.arrow
+*.pkl
+*.pickle
+*.joblib
+*.npz
+*.npy
+*.h5
+*.hdf5
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.gz
+# row-level predictions (labels + scores) and local run outputs
+*.local_predictions/
+runs/
+features/
+# models
+*.txt.model
+*.lgb
+*.pt
+*.pth
+*.ckpt
+# secrets / env
+.env
+.env.*
+*.env
+kaggle.json
+.kaggle/
+*.pem
+*.key
+*token*
+*secret*
+*credential*
+# tooling
 __pycache__/
 .venv/
-data/
-*.csv
-*.parquet
+.pytest_cache/
+*.egg-info/
+.ipynb_checkpoints/
