@@ -30,7 +30,8 @@
 - 명령은 W2에 확정해 이 문서에 추가한다. 박스에서 합성 데이터로 먼저 검증한 것만 넣는다.
 
 ## 4. 회수 파일 (박스로 보내는 것)
-- `out\env_report.json`, `out\data_manifest.json`, 이후 각 실행의 `out\<RUN_ID>\` 폴더(metrics JSON, manifest, 로그).
+- `out\env_report.json`, `out\data_manifest.json`, 이후 각 실행의 `out\<RUN_ID>\` 폴더 중 허용 목록만: `summary.json`, `*/metrics.json`, manifest, 로그.
+- **보내지 않는 것:** `*.local_predictions\` 폴더(행 단위 라벨·점수). 데이터가 있는 PC에만 둔다.
 - 보내기 전에 파일에 데이터 행이나 토큰이 없는지 확인한다(`data_manifest.json`은 컬럼 이름까지만 담는다).
 - 박스는 받은 파일을 `runs/<RUN_ID>/raw/`에 두고 해시로 고정한다.
 

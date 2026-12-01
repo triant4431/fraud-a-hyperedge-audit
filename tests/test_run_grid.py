@@ -31,7 +31,8 @@ class TestRunGrid(unittest.TestCase):
             pred, res = run_grid.run_one(self.df, entry(m), self.cfg, 'numpy_logreg', {}, ['TransactionAmt'])
             preds[entry(m)['run_id']] = pred
             self.assertEqual(len(pred['row']), res['n']['test'])
-        pairs = run_grid.paired_analysis(preds, self.cfg)
+        runs = {entry(m)['run_id']: entry(m) for m in ('pit', 'future')}
+        pairs = run_grid.paired_analysis(preds, runs, self.cfg)
         self.assertEqual(len(pairs), 1)
         p = pairs[0]
         f, q = preds[p['future']], preds[p['pit']]
@@ -54,10 +55,40 @@ class TestRunGrid(unittest.TestCase):
             grid.write_text(json.dumps({'version': 't', 'frozen_at_g2': False, 'lightgbm_params': {},
                                         'runs': [entry('pit', rid='../escape')]}))
             out = Path(d) / 'out'
-            sys.argv = ['run_grid', '--backend', 'numpy_logreg', '--synthetic', '300', '--grid', str(grid), '--out', str(out)]
+            sys.argv = ['run_grid', '--backend', 'numpy_logreg', '--synthetic', '300', '--grid', str(grid), '--out', str(out), '--pred-dir', str(Path(d) / 'pred')]
             self.assertEqual(run_grid.main(), 1)
             self.assertFalse((Path(d) / 'escape').exists())
             self.assertEqual(json.loads((out / 'summary.json').read_text())['failures'][0]['run_id'], '../escape')
+
+
+    def test_structured_pairing(self):
+        # Mismatched settings must not pair even if ids look alike; seed comes from metadata.
+        a = entry('pit', rid='x_pit'); b = entry('future', rid='x_future'); b['windows_s'] = [8000]
+        c = entry('future', rid='odd-id'); c['seed'] = 0
+        preds = {}
+        for r in (a, b, c):
+            preds[r['run_id']], _ = run_grid.run_one(self.df, r, self.cfg, 'numpy_logreg', {}, ['TransactionAmt'])
+        pairs = run_grid.paired_analysis(preds, {r['run_id']: r for r in (a, b, c)}, self.cfg)
+        self.assertEqual([(p['future'], p['pit']) for p in pairs], [('odd-id', 'x_pit')])
+
+    def test_duplicate_ids_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            grid = Path(d) / 'g.json'
+            grid.write_text(json.dumps({'version': 't', 'frozen_at_g2': False, 'lightgbm_params': {},
+                                        'runs': [entry('pit'), entry('pit')]}))
+            sys.argv = ['run_grid', '--backend', 'numpy_logreg', '--synthetic', '300', '--grid', str(grid),
+                        '--out', str(Path(d) / 'out'), '--pred-dir', str(Path(d) / 'pred')]
+            with self.assertRaises(SystemExit):
+                run_grid.main()
+            self.assertFalse((Path(d) / 'out').exists())
+
+    def test_label_alias_config_rejected(self):
+        import tomllib, fraud_a.config as c
+        raw = (ROOT / 'configs/experiment.toml').read_text().replace('amount_col = "TransactionAmt"', 'amount_col = "isFraud"')
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'c.toml'; p.write_text(raw)
+            with self.assertRaises(ValueError):
+                c.load_config(p)
 
 
 if __name__ == '__main__':

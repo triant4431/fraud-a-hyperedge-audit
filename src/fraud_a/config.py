@@ -15,6 +15,9 @@ def load_config(path: str | Path) -> dict:
         raise ValueError("only same_time_rule='exclude' is supported")
     if cfg["data"].get("use_public_test"):
         raise ValueError("public test set has no labels and must not be used")
+    d = cfg["data"]
+    if d["label_col"] in (d["time_col"], d["amount_col"]):
+        raise ValueError("label column must not alias time_col or amount_col")
     if any(w <= 0 for w in cfg["windows"]["seconds"]):
         raise ValueError("windows must be positive seconds")
     return cfg

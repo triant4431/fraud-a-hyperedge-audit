@@ -46,9 +46,9 @@ class NumpyLogisticRegression:
         return np.column_stack((1 - p, p))
 
 
-def check_no_label_in_features(label, base_feature_cols, keys):
-    """Raise if the label column is used as a base feature or a neighborhood key."""
-    bad = [c for c in (*base_feature_cols, *keys) if c == label]
+def check_no_label_in_features(label, base_feature_cols, keys, other_cols=()):
+    """Raise if the label column is used as a base feature, key, time or amount column."""
+    bad = [c for c in (*base_feature_cols, *keys, *other_cols) if c == label]
     if bad:
         raise ValueError(f"label column {label!r} must not be a feature or key")
 
@@ -64,7 +64,7 @@ def run_leakage_audit(df, cfg, *, keys, window_s, base_feature_cols=(), model_fa
     t1, t2 = split.time_boundaries(df[time], scfg['train_frac'], scfg['valid_frac'])
     groups = split.assign_split(df[time], t1, t2).to_numpy()
     train, valid, test = (groups == name for name in ('train', 'valid', 'test'))
-    check_no_label_in_features(label, base_feature_cols, keys)
+    check_no_label_in_features(label, base_feature_cols, keys, (time, amount))
     y = df[label].to_numpy()
     results, scores, thresholds = {}, {}, {}
     for mode in ('pit', 'future'):
@@ -92,7 +92,7 @@ def make_synthetic(n, seed, future_signal: bool):
 
     Each row initially has a unique card. For the signal condition, the next
     three rows inherit a fraud row's card when possible, forming a short burst.
-    The control places the same number of bursts at label-independent random positions. Burst
+    The control draws its burst count and positions independently of labels. Burst
     followers have large amounts, giving the future neighborhood a signal.
     """
     rng = np.random.default_rng(seed)
@@ -104,8 +104,8 @@ def make_synthetic(n, seed, future_signal: bool):
         starts = np.flatnonzero(y)
         follow = lambda j: not y[j]
     else:
-        # Control: same number of bursts, starts and followers chosen independently of labels.
-        starts = np.sort(rng.choice(n, size=int(y.sum()), replace=False))
+        # Control: burst count drawn independently (Binomial(n, .05)); starts and followers chosen independently of labels.
+        starts = np.sort(rng.choice(n, size=min(int(rng.binomial(n, .05)), n), replace=False))
         follow = lambda j: True
     amounts = rng.gamma(2, 50, n)
     for i in starts:
