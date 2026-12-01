@@ -10,7 +10,9 @@ Feature sets (mode applies to every graph-derived feature):
   raw      : base columns only
   single   : raw + per-key neighbor features (one key at a time) for each window
   multikey : single + multi-key union neighbor features for each window
-Writes <out>/<run_id>/metrics.json and <out>/summary.json. Deterministic given seeds.
+Writes <out>/<run_id>/metrics.json, <out>/<run_id>/test_predictions.npz (row index, label,
+day block id, test score, fixed validation threshold) and <out>/summary.json, which includes the
+paired day-block bootstrap (future minus pit) for every matched future/pit pair. Deterministic given seeds.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import argparse
 import fnmatch
 import json
 import platform
+import re
 import sys
 import time
 from pathlib import Path
@@ -28,7 +31,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from fraud_a import evaluate, split  # noqa: E402
-from fraud_a.audit import NumpyLogisticRegression, make_synthetic  # noqa: E402
+from fraud_a.audit import NumpyLogisticRegression, check_no_label_in_features, make_synthetic  # noqa: E402
 from fraud_a.config import load_config  # noqa: E402
 from fraud_a.hyperedges import multikey_neighbor_features  # noqa: E402
 
@@ -59,6 +62,7 @@ def make_model(backend, seed, params):
 
 def run_one(df, run, cfg, backend, params, base_cols):
     d, s, e = cfg["data"], cfg["split"], cfg["eval"]
+    check_no_label_in_features(d["label_col"], base_cols, run["keys"])
     t1, t2 = split.time_boundaries(df[d["time_col"]], s["train_frac"], s["valid_frac"])
     g = split.assign_split(df[d["time_col"]], t1, t2).to_numpy()
     tr, va, te = g == "train", g == "valid", g == "test"
@@ -76,12 +80,39 @@ def run_one(df, run, cfg, backend, params, base_cols):
     st = np.asarray(m.predict_proba(X[te] if backend == "lightgbm" else X.to_numpy()[te]))[:, 1]
     thr = evaluate.threshold_at_fpr(y[va], sv, e["fpr_target"])
     rates = evaluate.rates_at_threshold(y[te], st, thr)
-    return {"run": run, "backend": backend, "n_features": X.shape[1], "feature_cols": list(X.columns),
+    pred = {"row": np.flatnonzero(te), "y": y[te], "score": st, "threshold": np.float64(thr),
+            "block": np.asarray(evaluate.block_ids(df.loc[te, d["time_col"]], e["block_seconds"]))}
+    return pred, {"run": run, "backend": backend, "n_features": X.shape[1], "feature_cols": list(X.columns),
             "n": {"train": int(tr.sum()), "valid": int(va.sum()), "test": int(te.sum()),
                   "test_pos": int(y[te].sum())},
             "threshold_valid_fpr": thr, "test": {**{k: float(v) for k, v in rates.items()},
                                                    "ap": float(evaluate.average_precision(y[te], st))},
             "fit_seconds": round(time.time() - t0, 3)}
+
+
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def paired_analysis(preds, cfg):
+    """Paired day-block bootstrap of test recall, future minus pit, for matched run pairs."""
+    e, h = cfg["eval"], cfg["hypotheses"]
+    pairs = []
+    for rid in sorted(preds):
+        if "__future__" not in rid or rid.replace("__future__", "__pit__") not in preds:
+            continue
+        f, p = preds[rid], preds[rid.replace("__future__", "__pit__")]
+        if not (np.array_equal(f["row"], p["row"]) and np.array_equal(f["y"], p["y"])
+                and np.array_equal(f["block"], p["block"])):
+            raise ValueError(f"misaligned pair {rid}")
+        seed = int(rid.rsplit("__s", 1)[1]) if "__s" in rid else 0
+        b = evaluate.paired_block_bootstrap(f["y"], f["score"], p["score"], float(f["threshold"]),
+                                            float(p["threshold"]), f["block"], e["n_boot"], seed)
+        pairs.append({"future": rid, "pit": rid.replace("__future__", "__pit__"), "diff": b["diff"],
+                      "ci": [float(x) for x in b["ci"]], "n_blocks": b["n_blocks"], "n_skipped": b["n_skipped"],
+                      "n_boot": e["n_boot"], "bootstrap_seed": seed,
+                      "decision": evaluate.decide_h_a1(*b["ci"], h["h_a1_supported_if_ci_lower_gt"],
+                                                       h["equivalence_band"])})
+    return pairs
 
 
 def main():
@@ -108,20 +139,29 @@ def main():
     runs = [r for r in grid["runs"] if fnmatch.fnmatch(r["run_id"], a.select)][: a.limit]
     out = Path(a.out); out.mkdir(parents=True, exist_ok=False)
     results, failures = [], []
+    preds = {}
     for r in runs:
         try:
-            res = run_one(df, r, cfg, a.backend, grid["lightgbm_params"], a.base_cols.split(","))
+            rid = r["run_id"]
+            if not SAFE_ID.fullmatch(rid):
+                raise ValueError(f"unsafe run_id {rid!r}")
+            pred, res = run_one(df, r, cfg, a.backend, grid["lightgbm_params"], a.base_cols.split(","))
             results.append(res)
-            (out / r["run_id"]).mkdir()
-            (out / r["run_id"] / "metrics.json").write_text(json.dumps(res, indent=2, default=float) + "\n")
+            preds[rid] = pred
+            (out / rid).mkdir()
+            (out / rid / "metrics.json").write_text(json.dumps(res, indent=2, default=float) + "\n")
+            np.savez(out / rid / "test_predictions.npz", **pred)
             print(f"{r['run_id']}: recall@fpr={res['test']['recall']:.4f} ap={res['test']['ap']:.4f}")
         except Exception as ex:  # keep failures
             failures.append({"run_id": r["run_id"], "error": repr(ex)})
             print(f"{r['run_id']}: FAILED {ex!r}")
+    pairs = paired_analysis(preds, cfg)
+    for p in pairs:
+        print(f"PAIR {p['future']} - pit: diff={p['diff']:.4f} ci={p['ci']} -> {p['decision']}")
     summary = {"grid_version": grid["version"], "grid_frozen": grid["frozen_at_g2"], "backend": a.backend,
                "data": data_desc, "python": platform.python_version(), "numpy": np.__version__,
                "pandas": pd.__version__, "n_ok": len(results), "failures": failures,
-               "rows": [{"run_id": x["run"]["run_id"], **x["test"]} for x in results]}
+               "rows": [{"run_id": x["run"]["run_id"], **x["test"]} for x in results], "pairs": pairs}
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=float) + "\n")
     return 1 if failures else 0
 

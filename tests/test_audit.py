@@ -28,3 +28,20 @@ class TestAudit(unittest.TestCase):
         lo, hi = results[1]['bootstrap']['ci']
         band = cfg['hypotheses']['equivalence_band']
         self.assertTrue(lo <= 0 <= hi or (-band <= lo and hi <= band), results[1])
+
+    def test_label_rejected_as_feature_or_key(self):
+        cfg = load_config(ROOT / 'configs/experiment.toml')
+        df = make_synthetic(300, 1, True)
+        with self.assertRaises(ValueError):
+            run_leakage_audit(df, cfg, keys=['card1'], window_s=4000, base_feature_cols=['isFraud'], n_boot=10)
+        with self.assertRaises(ValueError):
+            run_leakage_audit(df, cfg, keys=['isFraud'], window_s=4000, base_feature_cols=['TransactionAmt'], n_boot=10)
+
+    def test_control_bursts_label_independent(self):
+        # Control burst membership must not depend on labels: fraud rows can share cards.
+        df = make_synthetic(20000, 3, False)
+        shared = df.groupby('card1')['card1'].transform('size') > 1
+        rate_fraud = shared[df.isFraud == 1].mean()
+        rate_legit = shared[df.isFraud == 0].mean()
+        self.assertGreater(rate_fraud, 0)
+        self.assertLess(abs(rate_fraud - rate_legit), 0.05)
