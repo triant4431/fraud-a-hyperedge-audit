@@ -1,0 +1,2 @@
+# OPTIONAL on M4 (macOS arm64): CPU/MPS torch for small-sample development only.
+torch==2.15.0

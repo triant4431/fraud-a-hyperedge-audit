@@ -1,0 +1,6 @@
+# OPTIONAL (neural models, only if W2 measurements fit). Desktop with NVIDIA RTX 5070.
+# Install with: pip install -r requirements-gpu-cu132.txt --index-url https://download.pytorch.org/whl/cu132
+# torch 2.15.0+cu132 wheels exist for cp313 win_amd64 and manylinux x86_64 (checked 2026-12-01 KST).
+# RTX 5070 (Blackwell) support in this build is an inference; verify on the desktop with
+#   python -c "import torch;print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))"
+torch==2.15.0+cu132

@@ -1,0 +1,9 @@
+# Topic A core environment. Python 3.13 on all machines (desktop Windows/Linux, M4 macOS, box).
+# Versions = latest on PyPI as checked 2026-12-01 KST; cp313 wheels confirmed for win_amd64 and macOS arm64.
+numpy==2.5.5
+pandas==3.1.2
+pyarrow==26.0.1
+scipy==1.18.1
+scikit-learn==1.9.1
+lightgbm==4.7.0
+pytest==9.2.0

@@ -1,0 +1,43 @@
+# Topic A (IEEE-CIS) experiment config. Values marked TBD are fixed at gate G2 (pre-registration).
+# Column names follow the public IEEE-CIS train files; they are UNCONFIRMED until the data manifest is checked.
+
+[data]
+time_col = "TransactionDT"        # seconds offset from an unknown reference (unconfirmed)
+id_col = "TransactionID"
+label_col = "isFraud"
+amount_col = "TransactionAmt"
+use_public_test = false            # public test has no labels; never used
+
+[split]
+method = "time_quantile"           # ordered by time_col; boundaries computed on the labeled train file only
+train_frac = 0.6
+valid_frac = 0.2                   # test = remaining 0.2
+same_time_rule = "exclude"         # rows sharing a timestamp never see each other
+
+[keys]
+# entity keys for single-key aggregates and hyperedges (TBD at G2; candidates)
+single = ["card1", "DeviceInfo", "P_emaildomain", "addr1"]
+
+[windows]
+seconds = [86400, 604800]          # 1 day, 7 days
+
+[cold_start]
+key = "card1"
+k = "TBD"                          # fixed at G2 from the training-period distribution
+warmup_seconds = 604800            # rows in the first window are excluded from cold-start analysis
+
+[labels]
+main_analysis_uses_labels_in_features = false
+sensitivity_label_delays_seconds = [604800, 2592000]   # 7 d, 30 d (assumed; no true confirmation times)
+
+[eval]
+fpr_target = 0.01
+alert_budget_frac = 0.005
+bootstrap = "paired_time_block"
+block_seconds = 86400
+n_boot = 2000
+seeds = [0, 1, 2, 3, 4]
+
+[hypotheses]
+h_a1_supported_if_ci_lower_gt = 0.02
+equivalence_band = 0.01
