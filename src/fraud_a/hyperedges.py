@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from fractions import Fraction
+
+RISKY_WINDOW_FALLBACKS = 0
 
 
 def _normalize_keys(keys):
@@ -102,6 +105,8 @@ def _features_reference(df, keys, window_s, mode, *, time_col, amount_col, max_g
 
 def multikey_neighbor_features(df, keys, window_s, mode, *, time_col, amount_col, max_group_size=None):
     """Aggregate uncapped windows without retaining the neighbor graph."""
+    global RISKY_WINDOW_FALLBACKS
+    RISKY_WINDOW_FALLBACKS = 0
     keys = _normalize_keys(keys)
     if max_group_size is not None or not len(df):
         return _features_reference(df, keys, window_s, mode, time_col=time_col,
@@ -145,13 +150,38 @@ def multikey_neighbor_features(df, keys, window_s, mode, *, time_col, amount_col
                 counts[positions] = sizes
                 vals = amounts[positions]
                 present = ~np.isnan(vals)
-                vals = np.where(present, vals, 0.)
+                finite = np.isfinite(vals)
+                clean = np.where(finite, vals, 0.)
                 nums = np.r_[0, np.cumsum(present)]
+                def window_count(mask):
+                    prefix = np.r_[0, np.cumsum(mask, dtype=np.int64)]
+                    return prefix[pe] - prefix[left] + prefix[right] - prefix[fs]
+                posinf = window_count(np.isposinf(vals))
+                neginf = window_count(np.isneginf(vals))
+                # Large values also need exact division after summation: even
+                # without cancellation an intermediate rounding can alter it.
+                huge = window_count(finite & (np.abs(vals) > 1e15))
+                negative = window_count(finite & (vals < 0))
+                positive = window_count(finite & (vals > 0))
                 with np.errstate(invalid='ignore', over='ignore'):
-                    total = _range_sums(vals, left, pe) + _range_sums(vals, fs, right)
+                    total = _range_sums(clean, left, pe) + _range_sums(clean, fs, right)
+                    absolute = _range_sums(np.abs(clean), left, pe) + _range_sums(np.abs(clean), fs, right)
                 number = nums[pe] - nums[left] + nums[right] - nums[fs]
                 group_means = np.full(len(positions), np.nan)
-                np.divide(total, number, out=group_means, where=number != 0)
+                with np.errstate(invalid='ignore', over='ignore'):
+                    np.divide(total, number, out=group_means, where=number != 0)
+                    risky = ((posinf + neginf > 0) | ~np.isfinite(total) | (huge > 0)
+                             | ((negative > 0) & (positive > 0) &
+                                (absolute * (2.0 ** -52) * number > 1e-12 * np.abs(total)))
+                             | ((total == 0) & (absolute > 0)))
+                for p in np.flatnonzero(risky):
+                    if posinf[p] or neginf[p]:
+                        group_means[p] = np.nan if posinf[p] and neginf[p] else (np.inf if posinf[p] else -np.inf)
+                    elif number[p]:
+                        neighbors = np.concatenate((vals[left[p]:pe[p]], vals[fs[p]:right[p]]))
+                        exact = sum((Fraction.from_float(float(x)) for x in neighbors if not np.isnan(x)), Fraction())
+                        group_means[p] = float(exact / int(number[p]))
+                RISKY_WINDOW_FALLBACKS += int(np.count_nonzero(risky))
                 means[positions] = group_means
             else:
                 groups.append((positions, left, pe, fs, right))
@@ -189,7 +219,7 @@ def multikey_neighbor_features(df, keys, window_s, mode, *, time_col, amount_col
 
 def future_exposure(df, keys, window_s, *, time_col):
     """Count distinct strictly later neighbors in the future window."""
-    groups, _, _ = _neighbors(df, keys, window_s, "fo", time_col)
+    groups, _, _ = _neighbors(df, _normalize_keys(keys), window_s, "fo", time_col)
     return pd.Series([len(group) for group in groups],
                      index=df.index, name="future_exposure", dtype=int)
 

@@ -18,6 +18,7 @@ from fraud_a import evaluate, split, keys, coldstart, grid as grid_module, data 
 from fraud_a.audit import NumpyLogisticRegression, check_no_label_in_features, make_synthetic  # noqa: E402
 from fraud_a.config import load_config  # noqa: E402
 from fraud_a.hyperedges import multikey_neighbor_features, replication_neighbor_features  # noqa: E402
+from fraud_a.lgbm import NativeLGBM, merged_params  # noqa: E402
 
 
 def build_features(df, run, cfg, base_cols):
@@ -43,9 +44,7 @@ def build_features(df, run, cfg, base_cols):
 def make_model(backend, seed, params):
     if backend == "numpy_logreg":
         return NumpyLogisticRegression(seed=seed)
-    import lightgbm as lgb  # desktop only
-    p = {k: params[k] for k in ("objective", "learning_rate", "num_leaves", "deterministic", "num_threads")}
-    return lgb.LGBMClassifier(n_estimators=params["n_estimators"], random_state=seed, verbose=-1, **p)
+    return NativeLGBM(params, seed)
 
 
 def run_one(df, run, cfg, backend, params, base_cols, file_end=None):
@@ -64,9 +63,7 @@ def run_one(df, run, cfg, backend, params, base_cols, file_end=None):
     m = make_model(backend, run["seed"], params)
     t0 = time.time()
     if backend == "lightgbm":
-        import lightgbm as lgb
-        m.fit(X[tr], y[tr], eval_set=[(X[va], y[va])], eval_metric="average_precision",
-              callbacks=[lgb.early_stopping(params["early_stopping_rounds"], verbose=False)])
+        m.fit(X[tr], y[tr], X[va], y[va])
     else:
         m.fit(X.to_numpy()[tr], y[tr])
     sv = np.asarray(m.predict_proba(X[va] if backend == "lightgbm" else X.to_numpy()[va]))[:, 1]
@@ -81,6 +78,7 @@ def run_one(df, run, cfg, backend, params, base_cols, file_end=None):
     pred = {"row": np.flatnonzero(te), "y": y[te], "score": st, "threshold": np.float64(thr),
             "time": times, "block": np.asarray(evaluate.block_ids(times, e["block_seconds"]))}
     return pred, {"run": run, "backend": backend, "scheme": run["scheme"], "file_end": end,
+            **({"best_iteration": m.best_iteration, "lightgbm_version": m.lightgbm_version} if backend == "lightgbm" else {}),
             "n_complete_test_rows": int(complete.sum()), "n_features": X.shape[1], "feature_cols": list(X.columns),
             "n": {"train": int(tr.sum()), "valid": int(va.sum()), "test": int(te.sum()), "test_pos": int(y[te].sum())},
             "threshold_valid_fpr": thr, "test_all": metrics(np.ones(len(times), dtype=bool)),
@@ -226,6 +224,10 @@ def main():
         if errors: raise SystemExit("\n".join(errors))
         print(f"Validated {len(grid['runs'])} runs; selected {len(runs)}")
         return 0
+    try:
+        merged_params(grid.get("lightgbm_params"))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if not a.backend or not a.out or (a.synthetic is None and not a.data and not a.ieee_dir):
         ap.error("--backend, --out and one data source are required unless --dry-run")
     if a.max_rows is not None and not a.ieee_dir: ap.error("--max-rows requires --ieee-dir")

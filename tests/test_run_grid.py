@@ -24,10 +24,11 @@ class TestRunGrid(unittest.TestCase):
     def test_model_allowlist_and_longdouble(self):
         params = json.loads((ROOT / 'configs/grid_g2_frozen.json').read_text())['lightgbm_params']
         params['random_state'] = 99
-        with patch.dict(sys.modules, {'lightgbm': types.SimpleNamespace(LGBMClassifier=lambda **kw: kw)}):
-            model = run_grid.make_model('lightgbm', 7, params)
-        self.assertEqual(model['random_state'], 7)
-        self.assertEqual(model['n_estimators'], 2000)
+        with self.assertRaisesRegex(ValueError, 'random_state'):
+            run_grid.make_model('lightgbm', 7, params)
+        model = run_grid.make_model('lightgbm', 7, {'n_estimators': 10})
+        self.assertEqual(model.seed, 7)
+        self.assertEqual(model.params['objective'], 'binary')
         self.assertEqual(run_grid.json_safe(np.longdouble('1.5')), 1.5)
         self.assertEqual(run_grid.json_safe(np.array([1.5, np.inf], dtype=np.longdouble)), [1.5, None])
         grid = json.loads((ROOT / 'configs/grid_g2_frozen.json').read_text())
@@ -38,6 +39,9 @@ class TestRunGrid(unittest.TestCase):
             path.write_text(json.dumps(grid))
             with patch.object(sys, 'argv', ['run_grid', '--grid', str(path), '--dry-run']):
                 with self.assertRaises(SystemExit): run_grid.main()
+            with patch.object(sys, 'argv', ['run_grid', '--grid', str(path), '--synthetic', '300', '--backend', 'lightgbm', '--out', str(Path(tmp) / 'out')]):
+                with self.assertRaisesRegex(SystemExit, 'unknown lightgbm_params.*random_state'):
+                    run_grid.main()
 
     def setUp(self):
         self.cfg = load_config(ROOT / 'configs/experiment.toml')

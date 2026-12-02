@@ -3,12 +3,52 @@ import unittest
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from fractions import Fraction
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from fraud_a.hyperedges import (multikey_neighbor_features, _features_reference,
-                                replication_neighbor_features, _replication_reference)
+                                replication_neighbor_features, _replication_reference, future_exposure)
+import fraud_a.hyperedges as hyperedges
 
 
 class Equivalence(unittest.TestCase):
+    def test_exact_risky_windows(self):
+        cases = [([1e16, 1., -1e16, 0.], 'pit', 4, 3, 1/3),
+                 ([1e308, 1e308, 0.], 'pit', 2, 2, 1e308),
+                 ([1e308, 1e308, 0., -np.inf], 'pf', 4, 2, -np.inf)]
+        for vals, mode, window, row, expected in cases:
+            df = pd.DataFrame({'t': range(len(vals)), 'a': vals, 'k': 'x'})
+            self.assertEqual(multikey_neighbor_features(df, ['k'], window, mode, time_col='t', amount_col='a').iloc[row, 1], expected)
+
+    def test_exact_fuzz_and_fast_path(self):
+        rng = np.random.default_rng(73)
+        choices = [np.nan, np.inf, -np.inf, 1e308, -1e308, 1e16, -1e16, 1., 0.]
+        for _ in range(25):
+            df = pd.DataFrame({'t': rng.integers(0, 8, 20), 'a': rng.choice(choices, 20), 'k': rng.choice(['x', 'y', None], 20)})
+            for mode in ('pit', 'fo', 'pf', 'future'):
+                for window in (0, 1, 8):
+                    got = multikey_neighbor_features(df, ['k'], window, mode, time_col='t', amount_col='a').iloc[:, 1].to_numpy()
+                    for i, row in df.iterrows():
+                        delta = df.t - row.t
+                        mask = (df.k == row.k) & (delta != 0) & (abs(delta) <= window)
+                        if mode == 'pit': mask &= delta < 0
+                        if mode == 'fo': mask &= delta > 0
+                        vals = df.loc[mask, 'a'].dropna().to_numpy()
+                        if not len(vals) or (np.isposinf(vals).any() and np.isneginf(vals).any()): expected = np.nan
+                        elif np.isposinf(vals).any(): expected = np.inf
+                        elif np.isneginf(vals).any(): expected = -np.inf
+                        else: expected = float(sum((Fraction.from_float(float(x)) for x in vals), Fraction()) / len(vals))
+                        if np.isnan(expected): self.assertTrue(np.isnan(got[i]))
+                        else: self.assertEqual(got[i], expected)
+        df = pd.DataFrame({'t': np.arange(6000), 'a': rng.uniform(0, 1e6, 6000), 'k': 'x'})
+        multikey_neighbor_features(df, ['k'], 6000, 'pf', time_col='t', amount_col='a')
+        self.assertEqual(hyperedges.RISKY_WINDOW_FALLBACKS, 0)
+
+    def test_future_exposure_keys(self):
+        df = pd.DataFrame({'t': [0, 1], 'k': ['x', 'x']})
+        for keys in (['k'], ('k',), pd.Index(['k']), np.array(['k'])):
+            self.assertEqual(future_exposure(df, keys, 1, time_col='t').tolist(), [1, 0])
+        for keys in ([], ['k', 'k']):
+            with self.assertRaises(ValueError): future_exposure(df, keys, 1, time_col='t')
     def test_extreme_single_windows(self):
         for amounts in ([1., 1e24, 3.], [1e24, 1., 3.],
                         [np.inf, 1., 3.], [np.nan, 1., 3.],
