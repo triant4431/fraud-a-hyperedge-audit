@@ -1,21 +1,3 @@
-"""Execute grid entries from configs/grid_lgbm.json.
-
-Backends:
-  numpy_logreg  - box smoke only (no external deps beyond numpy/pandas); NOT the study model.
-  lightgbm      - study model; desktop only. Params come from the grid file (TBD at G2).
-Data:
-  --synthetic N - audit.make_synthetic(N, data_seed, future_signal=True). Never real data here.
-  --data PATH   - parquet/csv with the configured columns (desktop, after the data decision).
-Feature sets (mode applies to every graph-derived feature):
-  raw      : base columns only
-  single   : raw + per-key neighbor features (one key at a time) for each window
-  multikey : single + multi-key union neighbor features for each window
-Writes aggregate outputs <out>/<run_id>/metrics.json and <out>/summary.json (incl. the paired
-day-block bootstrap, future minus pit, for every structurally matched pair). Row-level test
-predictions (row index, label, day block id, score, fixed validation threshold) go to a SEPARATE
---pred-dir (default <out>.local_predictions) that must stay on the machine that holds the data.
-Deterministic given seeds.
-"""
 from __future__ import annotations
 
 import argparse
@@ -32,10 +14,10 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from fraud_a import evaluate, split  # noqa: E402
+from fraud_a import evaluate, split, keys, grid as grid_module, data  # noqa: E402
 from fraud_a.audit import NumpyLogisticRegression, check_no_label_in_features, make_synthetic  # noqa: E402
 from fraud_a.config import load_config  # noqa: E402
-from fraud_a.hyperedges import multikey_neighbor_features  # noqa: E402
+from fraud_a.hyperedges import multikey_neighbor_features, replication_neighbor_features  # noqa: E402
 
 
 def build_features(df, run, cfg, base_cols):
@@ -51,6 +33,10 @@ def build_features(df, run, cfg, base_cols):
         for w in run["windows_s"]:
             f = multikey_neighbor_features(df, run["keys"], w, run["mode"], time_col=d["time_col"], amount_col=d["amount_col"])
             parts.append(f.add_prefix("mk__").reset_index(drop=True))
+    if run["feature_set"] == "replication_union":
+        for w in run["windows_s"]:
+            f = replication_neighbor_features(df, run["keys"], w, run["mode"], time_col=d["time_col"], id_col=d["id_col"], amount_col=d["amount_col"], per_relation_cap=run["cap"]["per_relation"], total_cap=run["cap"]["total"])
+            parts.append(f.add_prefix("rep__").reset_index(drop=True))
     return pd.concat(parts, axis=1)
 
 
@@ -62,10 +48,15 @@ def make_model(backend, seed, params):
     return lgb.LGBMClassifier(n_estimators=params["n_estimators"], random_state=seed, verbose=-1, **p)
 
 
-def run_one(df, run, cfg, backend, params, base_cols):
+def run_one(df, run, cfg, backend, params, base_cols, file_end=None):
     d, s, e = cfg["data"], cfg["split"], cfg["eval"]
     check_no_label_in_features(d["label_col"], base_cols, run["keys"], (d["time_col"], d["amount_col"]))
-    t1, t2 = split.time_boundaries(df[d["time_col"]], s["train_frac"], s["valid_frac"])
+    keys.validate_keys(run["keys"], run["scheme"])
+    if run.get("cap") is not None and run["scheme"] == "main":
+        raise ValueError("main runs cannot use caps")
+    if "card1+addr1" in run["keys"]:
+        df = keys.add_composite_keys(df)
+    t1, t2 = split.scheme_boundaries(df[d["time_col"]], run["scheme"])
     g = split.assign_split(df[d["time_col"]], t1, t2).to_numpy()
     tr, va, te = g == "train", g == "valid", g == "test"
     X = build_features(df, run, cfg, base_cols)
@@ -81,15 +72,19 @@ def run_one(df, run, cfg, backend, params, base_cols):
     sv = np.asarray(m.predict_proba(X[va] if backend == "lightgbm" else X.to_numpy()[va]))[:, 1]
     st = np.asarray(m.predict_proba(X[te] if backend == "lightgbm" else X.to_numpy()[te]))[:, 1]
     thr = evaluate.threshold_at_fpr(y[va], sv, e["fpr_target"])
-    rates = evaluate.rates_at_threshold(y[te], st, thr)
+    times = df.loc[te, d["time_col"]].to_numpy()
+    end = float(df[d["time_col"]].max() if file_end is None else file_end)
+    complete = keys.complete_window_mask(times, max(run["windows_s"], default=0), end)
+    def metrics(mask):
+        return {**evaluate.rates_at_threshold(y[te][mask], st[mask], thr),
+                "ap": evaluate.average_precision(y[te][mask], st[mask])}
     pred = {"row": np.flatnonzero(te), "y": y[te], "score": st, "threshold": np.float64(thr),
-            "block": np.asarray(evaluate.block_ids(df.loc[te, d["time_col"]], e["block_seconds"]))}
-    return pred, {"run": run, "backend": backend, "n_features": X.shape[1], "feature_cols": list(X.columns),
-            "n": {"train": int(tr.sum()), "valid": int(va.sum()), "test": int(te.sum()),
-                  "test_pos": int(y[te].sum())},
-            "threshold_valid_fpr": thr, "test": {**{k: float(v) for k, v in rates.items()},
-                                                   "ap": float(evaluate.average_precision(y[te], st))},
-            "fit_seconds": round(time.time() - t0, 3)}
+            "time": times, "block": np.asarray(evaluate.block_ids(times, e["block_seconds"]))}
+    return pred, {"run": run, "backend": backend, "scheme": run["scheme"], "file_end": end,
+            "n_complete_test_rows": int(complete.sum()), "n_features": X.shape[1], "feature_cols": list(X.columns),
+            "n": {"train": int(tr.sum()), "valid": int(va.sum()), "test": int(te.sum()), "test_pos": int(y[te].sum())},
+            "threshold_valid_fpr": thr, "test_all": metrics(np.ones(len(times), dtype=bool)),
+            "test_complete": metrics(complete), "fit_seconds": round(time.time() - t0, 3)}
 
 
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -99,92 +94,139 @@ def _match_key(run):
     return json.dumps({k: v for k, v in run.items() if k not in ("run_id", "mode")}, sort_keys=True)
 
 
-def paired_analysis(preds, runs, cfg):
-    """Paired day-block bootstrap of test recall, future minus pit.
-
-    Pairs are matched on run metadata: modes future/pit, every other field identical.
-    """
+def paired_analysis(preds, runs, cfg, file_end=None):
+    """Return matched L and A estimates and preregistered per-seed contrasts."""
     e, h = cfg["eval"], cfg["hypotheses"]
+    def aligned(items):
+        first = items[0]
+        if any(not all(np.array_equal(first[k], p[k]) for k in ("row", "y", "block", "time")) for p in items[1:]):
+            raise ValueError("misaligned pair")
+    def outcome(b):
+        try:
+            decision = evaluate.decide_h_a1(*b["ci"], h["h_a1_supported_if_ci_lower_gt"], h["equivalence_band"])
+            unavailable = False
+        except ValueError:
+            if not np.isnan(b["ci"]).any():
+                raise
+            decision, unavailable = "inconclusive", True
+        return {**b, "decision": decision, "ci_unavailable": unavailable}
+    def calculate(items, windows, seed, contrast=False, alpha=.05):
+        aligned(items)
+        first = items[0]
+        end = float(np.max(first["time"]) if file_end is None else file_end)
+        result = {}
+        for name, mask in (("all", np.ones(len(first["y"]), dtype=bool)), ("complete", keys.complete_window_mask(first["time"], max(windows, default=0), end))):
+            if not mask.any():
+                b = {"diff": float("nan"), "ci": [float("nan"), float("nan")], "n_blocks": 0, "n_skipped": e["n_boot"]}
+            elif contrast:
+                b = evaluate.leak_contrast_bootstrap(first["y"][mask], *(p["score"][mask] for p in items), *(float(p["threshold"]) for p in items), first["block"][mask], e["n_boot"], seed, alpha=alpha)
+            else:
+                b = evaluate.paired_block_bootstrap(first["y"][mask], items[0]["score"][mask], items[1]["score"][mask], float(items[0]["threshold"]), float(items[1]["threshold"]), first["block"][mask], e["n_boot"], seed, alpha=alpha)
+            result[name] = outcome(b)
+        return result
     pit = {}
-    for rid, run in runs.items():
-        if run["mode"] == "pit" and rid in preds:
-            if _match_key(run) in pit:
-                raise ValueError(f"ambiguous pit match for {rid}")
-            pit[_match_key(run)] = rid
+    for rid, r in runs.items():
+        if r["mode"] == "pit" and rid in preds and r["group"] in ("main", "per_key"):
+            match = _match_key(r)
+            if match in pit: raise ValueError(f"ambiguous pit match for {rid}")
+            pit[match] = rid
     pairs = []
-    for rid in sorted(preds):
-        run = runs[rid]
-        if run["mode"] != "future" or _match_key(run) not in pit:
+    for rid, r in runs.items():
+        if rid not in preds or r["group"] not in ("main", "per_key") or r["mode"] not in ("pf", "fo") or _match_key(r) not in pit:
             continue
-        prid = pit[_match_key(run)]
-        f, p = preds[rid], preds[prid]
-        if not (np.array_equal(f["row"], p["row"]) and np.array_equal(f["y"], p["y"])
-                and np.array_equal(f["block"], p["block"])):
-            raise ValueError(f"misaligned pair {rid}")
-        seed = int(run["seed"])
-        b = evaluate.paired_block_bootstrap(f["y"], f["score"], p["score"], float(f["threshold"]),
-                                            float(p["threshold"]), f["block"], e["n_boot"], seed)
-        pairs.append({"future": rid, "pit": prid, "diff": b["diff"],
-                      "ci": [float(x) for x in b["ci"]], "n_blocks": b["n_blocks"], "n_skipped": b["n_skipped"],
-                      "n_boot": e["n_boot"], "bootstrap_seed": seed,
-                      "decision": evaluate.decide_h_a1(*b["ci"], h["h_a1_supported_if_ci_lower_gt"],
-                                                       h["equivalence_band"])})
-    return pairs
+        other = pit[_match_key(r)]
+        pairs.append({"kind": "L" if r["mode"] == "pf" else "A", "run_id": rid, "pit": other, "seed": r["seed"], **calculate([preds[rid], preds[other]], r["windows_s"], r["seed"])})
+    contrasts = []
+    seeds = sorted({r["seed"] for r in runs.values() if r["group"] == "per_key"})
+    for seed in seeds:
+        for a, b in (evaluate.MAIN_PAIR, *evaluate.SECONDARY_PAIRS):
+            alpha = evaluate.pair_alpha(a, b)
+            found = []
+            for key, mode in ((a, "pf"), (a, "pit"), (b, "pf"), (b, "pit")):
+                matches = [rid for rid, r in runs.items() if r["group"] == "per_key" and r["seed"] == seed and r["keys"] == [key] and r["mode"] == mode and rid in preds]
+                if len(matches) > 1: raise ValueError("ambiguous contrast input")
+                found.append(matches[0] if matches else None)
+            record = {"keys": [a, b], "seed": seed, "alpha": alpha, "inputs": found}
+            if None in found:
+                record["status"] = "missing_inputs"
+            else:
+                configurations = [runs[rid] for rid in found]
+                comparable = lambda r: {k: v for k, v in r.items() if k not in ("run_id", "mode", "keys")}
+                if any(comparable(r) != comparable(configurations[0]) for r in configurations[1:]):
+                    raise ValueError("misaligned contrast metadata")
+                record.update(status="ok", **calculate([preds[rid] for rid in found], configurations[0]["windows_s"], seed, True, alpha))
+            contrasts.append(record)
+    return {"pairs": pairs, "contrasts": contrasts, "note": "Contrasts are reported per seed; pooling across seeds is not decided."}
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--grid", default=str(ROOT / "configs/grid_lgbm.json"))
+    ap.add_argument("--grid", default=str(ROOT / "configs/grid_g2_frozen.json"))
     ap.add_argument("--config", default=str(ROOT / "configs/experiment.toml"))
-    ap.add_argument("--backend", choices=["numpy_logreg", "lightgbm"], required=True)
-    src = ap.add_mutually_exclusive_group(required=True)
+    ap.add_argument("--backend", choices=["numpy_logreg", "lightgbm"])
+    src = ap.add_mutually_exclusive_group()
     src.add_argument("--synthetic", type=int)
     src.add_argument("--data")
+    src.add_argument("--ieee-dir")
+    ap.add_argument("--max-rows", type=int)
+    ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--data-seed", type=int, default=42)
     ap.add_argument("--select", default="*", help="fnmatch pattern on run_id")
     ap.add_argument("--limit", type=int)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--pred-dir", help="row-level predictions; keep local (default <out>.local_predictions)")
+    ap.add_argument("--out")
+    ap.add_argument("--pred-dir")
     ap.add_argument("--base-cols", default="TransactionAmt")
     a = ap.parse_args()
     cfg, grid = load_config(a.config), json.loads(Path(a.grid).read_text())
-    if a.synthetic:
-        df, data_desc = make_synthetic(a.synthetic, a.data_seed, True), {"synthetic_n": a.synthetic, "data_seed": a.data_seed}
+    runs = [r for r in grid["runs"] if fnmatch.fnmatch(r["run_id"], a.select)][:a.limit]
+    if a.dry_run:
+        errors = grid_module.validate_grid(grid)
+        if errors: raise SystemExit("\n".join(errors))
+        print(f"Validated {len(grid['runs'])} runs; selected {len(runs)}")
+        return 0
+    if not a.backend or not a.out or (a.synthetic is None and not a.data and not a.ieee_dir):
+        ap.error("--backend, --out and one data source are required unless --dry-run")
+    if a.max_rows is not None and not a.ieee_dir: ap.error("--max-rows requires --ieee-dir")
+    ids = [r["run_id"] for r in runs]
+    if len(set(ids)) != len(ids): raise SystemExit("duplicate run_id(s)")
+    out = Path(a.out).resolve()
+    pred_dir = Path(a.pred_dir).resolve() if a.pred_dir else out.with_name(out.name + ".local_predictions")
+    if a.synthetic is None and (out.is_relative_to(ROOT) or pred_dir.is_relative_to(ROOT)):
+        raise SystemExit("real-data output and prediction paths must be outside the repository")
+    if a.synthetic is not None:
+        df = make_synthetic(a.synthetic, a.data_seed, True)
+        file_end = float(df[cfg["data"]["time_col"]].max())
+        data_desc = {"synthetic_n": a.synthetic, "data_seed": a.data_seed}
+    elif a.ieee_dir:
+        df, file_end = data.load_ieee(a.ieee_dir, a.max_rows)
+        data_desc = {"path": a.ieee_dir, "n_rows": len(df), "max_rows": a.max_rows, "file_end_scope": "subset" if a.max_rows else "labeled_file"}
     else:
         p = Path(a.data)
+        if p.name in ("test_transaction.csv", "test_identity.csv"): raise SystemExit("public test files are forbidden")
         df = pd.read_parquet(p) if p.suffix == ".parquet" else pd.read_csv(p)
-        data_desc = {"path": str(p)}
-    runs = [r for r in grid["runs"] if fnmatch.fnmatch(r["run_id"], a.select)][: a.limit]
-    ids = [r["run_id"] for r in runs]
-    dups = sorted({i for i in ids if ids.count(i) > 1})
-    if dups:
-        raise SystemExit(f"duplicate run_id(s): {dups}")
-    out = Path(a.out); out.mkdir(parents=True, exist_ok=False)
-    pred_dir = Path(a.pred_dir) if a.pred_dir else out.with_name(out.name + ".local_predictions")
+        file_end = float(df[cfg["data"]["time_col"]].max())
+        data_desc = {"path": str(p), "n_rows": len(df)}
+    out.mkdir(parents=True, exist_ok=False)
     pred_dir.mkdir(parents=True, exist_ok=False)
     results, failures, preds = [], [], {}
     for r in runs:
         rid = r["run_id"]
+        started = time.time()
         try:
-            if not SAFE_ID.fullmatch(rid):
-                raise ValueError(f"unsafe run_id {rid!r}")
-            pred, res = run_one(df, r, cfg, a.backend, grid["lightgbm_params"], a.base_cols.split(","))
+            if not SAFE_ID.fullmatch(rid): raise ValueError(f"unsafe run_id {rid!r}")
+            pred, res = run_one(df, r, cfg, a.backend, grid["lightgbm_params"], a.base_cols.split(","), file_end)
+            res["run_seconds"] = round(time.time() - started, 3)
             (out / rid).mkdir()
             (out / rid / "metrics.json").write_text(json.dumps(res, indent=2, default=float) + "\n")
             np.savez(pred_dir / f"{rid}.npz", **pred)
-            results.append(res)  # register only after both artifacts are saved
+            results.append(res)
             preds[rid] = pred
-            print(f"{rid}: recall@fpr={res['test']['recall']:.4f} ap={res['test']['ap']:.4f}")
-        except Exception as ex:  # keep failures
-            failures.append({"run_id": rid, "error": repr(ex)})
-            print(f"{rid}: FAILED {ex!r}")
-    pairs = paired_analysis(preds, {r["run_id"]: r for r in runs}, cfg)
-    for p in pairs:
-        print(f"PAIR {p['future']} - pit: diff={p['diff']:.4f} ci={p['ci']} -> {p['decision']}")
-    summary = {"grid_version": grid["version"], "grid_frozen": grid["frozen_at_g2"], "backend": a.backend,
-               "data": data_desc, "pred_dir_local_only": str(pred_dir), "python": platform.python_version(), "numpy": np.__version__,
-               "pandas": pd.__version__, "n_ok": len(results), "failures": failures,
-               "rows": [{"run_id": x["run"]["run_id"], **x["test"]} for x in results], "pairs": pairs}
+            print(f"{rid}: {res['run_seconds']:.3f}s recall={res['test_all']['recall']:.4f}", flush=True)
+        except Exception as ex:
+            failures.append({"run_id": rid, "error": repr(ex), "run_seconds": round(time.time() - started, 3)})
+            print(f"{rid}: FAILED {ex!r}", flush=True)
+    analysis = paired_analysis(preds, {r["run_id"]: r for r in runs}, cfg, file_end)
+    summary = {"grid_version": grid["version"], "grid_frozen": grid["frozen_at_g2"], "runs_sha256": grid.get("runs_sha256"), "backend": a.backend, "data": data_desc, "file_end": file_end, "pred_dir_local_only": str(pred_dir), "python": platform.python_version(), "numpy": np.__version__, "pandas": pd.__version__, "n_ok": len(results), "failures": failures, "rows": [{"run_id": x["run"]["run_id"], "scheme": x["scheme"], "file_end": x["file_end"], "n_complete_test_rows": x["n_complete_test_rows"], "test_all": x["test_all"], "test_complete": x["test_complete"], "run_seconds": x["run_seconds"]} for x in results], **analysis, "replication_f1_threshold": "not implemented"}
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=float) + "\n")
     return 1 if failures else 0
 

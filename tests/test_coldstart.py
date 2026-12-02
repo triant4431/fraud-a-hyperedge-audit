@@ -30,3 +30,16 @@ class TestColdStart(unittest.TestCase):
         self.assertEqual(boot["ci"], (.5, .5))
         self.assertGreater(boot["n_skipped"], 0)
         self.assertEqual(did_recall([1, 1], [1, 1], [1, 1], .5, .5, [True, False])["did"], 0)
+
+    def test_groups_and_no_d1(self):
+        import inspect
+        import fraud_a.coldstart as module
+        from fraud_a.pit_features import prior_count
+        df = pd.DataFrame({'card1':[1,1,1,1,1], 'addr1':[2,2,2,2,np.nan], 't':[0,1,1,2,3]})
+        counts = prior_count(df, 'card1+addr1', time_col='t')
+        np.testing.assert_allclose(counts, [0,1,1,3,np.nan], equal_nan=True)
+        groups = module.cold_start_groups(counts, 2)
+        self.assertEqual(list(groups), ['cold','cold','cold','warm',None])
+        self.assertEqual(module.count_missing_combo(groups), 1)
+        self.assertNotEqual(list(module.cold_start_groups(counts, 0)), list(groups))
+        self.assertNotIn('D1', inspect.getsource(module))

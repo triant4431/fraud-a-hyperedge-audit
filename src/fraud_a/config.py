@@ -11,6 +11,9 @@ def load_config(path: str | Path) -> dict:
     s = cfg["split"]
     if not (0 < s["train_frac"] < 1 and 0 < s["valid_frac"] < 1 and s["train_frac"] + s["valid_frac"] < 1):
         raise ValueError("split fractions must be in (0,1) and sum to < 1")
+    r = s["replication"]
+    if not (0 < r["train_frac"] < 1 and 0 < r["valid_frac"] < 1 and r["train_frac"] + r["valid_frac"] < 1):
+        raise ValueError("replication split fractions must be in (0,1) and sum to < 1")
     if s.get("same_time_rule") != "exclude":
         raise ValueError("only same_time_rule='exclude' is supported")
     if cfg["data"].get("use_public_test"):

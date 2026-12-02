@@ -41,7 +41,7 @@ Windows 위 Ubuntu에서 Linux 명령으로 실행한다. 저장소와 데이터
    mkdir -p out && python scripts/env_report.py > out/env_report.json
    ```
 5. **데이터**: Windows에서 받은 zip을 `cp /mnt/c/Users/<사용자>/Downloads/ieee-fraud-detection.zip ~/fraud-a/data/raw/` 후 `cd data/raw && unzip *.zip`.
-6. **실행**(합성 스모크 예): `python scripts/run_grid.py --backend numpy_logreg --synthetic 3000 --out out/smoke`. 실데이터 명령은 W2에 §3에 추가한다.
+6. **실행** (고정 그리드 91회, 주 분할 60/20/20, 재현 70/15/15, 모드 pit/pf/fo): 먼저 `python3 scripts/validate_grid.py configs/grid_g2_frozen.json` 및 `python3 scripts/run_grid.py --dry-run`으로 확인한다. 합성 스모크 예: `python scripts/run_grid.py --backend numpy_logreg --synthetic 3000 --out out/smoke`. 실데이터 명령은 W2에 §3에 추가한다.
 
 ## 2. 데이터 (A1)
 1. 브라우저에서 Kaggle IEEE-CIS Fraud Detection 대회 페이지에 접속해 **본인이 직접 규칙에 동의**하고 데이터를 받는다.

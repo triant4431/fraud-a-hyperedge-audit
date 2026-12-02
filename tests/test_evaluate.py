@@ -5,8 +5,9 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from fraud_a.evaluate import (average_precision, block_ids, decide_h_a1,
-                              paired_block_bootstrap, rates_at_threshold, threshold_at_fpr)
+from fraud_a.evaluate import (MAIN_PAIR, SECONDARY_PAIRS, average_precision, block_ids,
+                              bonferroni_alpha, decide_h_a1, leak_contrast_bootstrap,
+                              pair_alpha, paired_block_bootstrap, rates_at_threshold, threshold_at_fpr)
 
 
 class TestEvaluate(unittest.TestCase):
@@ -47,9 +48,64 @@ class TestEvaluate(unittest.TestCase):
         self.assertGreater(skipped["n_skipped"], 0)
 
     def test_decisions(self):
-        for low, high, label in [(.021, .1, "supported_ge_threshold"),
-                                  (.02, .03, "leak_present_size_uncertain"),
-                                  (.001, .005, "leak_present_size_uncertain"),
-                                  (-.01, .01, "no_practical_difference"),
-                                  (0, .02, "inconclusive")]:
-            self.assertEqual(decide_h_a1(low, high), label)
+        cases = [(.021, .1, "supported_ge_threshold"),
+                 (.02, .03, "leak_present_size_uncertain"),
+                 (.001, .005, "no_practical_difference"),
+                 (-.01, .01, "no_practical_difference"),
+                 (0, .02, "inconclusive"),
+                 (.0101, .0102, "leak_present_size_uncertain"),
+                 (.005, .0099, "no_practical_difference"),
+                 (.025, .03, "supported_ge_threshold"),
+                 (-.03, -.02, "inconclusive")]
+        for low, high, label in cases:
+            with self.subTest(low=low, high=high):
+                self.assertEqual(decide_h_a1(low, high), label)
+        for low, high in [(np.nan, 0), (0, np.nan), (.1, .01)]:
+            with self.assertRaises(ValueError):
+                decide_h_a1(low, high)
+
+    def test_pair_alpha(self):
+        self.assertEqual(bonferroni_alpha(.05, 4), .0125)
+        self.assertEqual(pair_alpha(*MAIN_PAIR), .05)
+        for pair in SECONDARY_PAIRS:
+            self.assertEqual(pair_alpha(*pair), .0125)
+            with self.assertRaises(ValueError):
+                pair_alpha(*reversed(pair))
+        for pair in [("DeviceInfo", "card1"), ("addr1", "P_emaildomain")]:
+            with self.assertRaises(ValueError):
+                pair_alpha(*pair)
+        for alpha, m in [(0, 4), (1, 4), (np.nan, 4), (.05, 0), (.05, 1.5), (.05, True)]:
+            with self.assertRaises(ValueError):
+                bonferroni_alpha(alpha, m)
+
+    def test_leak_contrast_bootstrap(self):
+        y = [1, 1, 1, 1, 0, 0]
+        pf_a = [1, 1, 1, 0, 0, 0]
+        po_a = [1, 0, 0, 0, 0, 0]
+        pf_b = [1, 1, 0, 0, 0, 0]
+        po_b = [1, 0, 0, 0, 0, 0]
+        args = (y, pf_a, po_a, pf_b, po_b, .5, .5, .5, .5,
+                [0, 1, 2, 3, 4, 5], 2000, 42)
+        result = leak_contrast_bootstrap(*args)
+        self.assertEqual(result, leak_contrast_bootstrap(*args))
+        self.assertEqual(result["diff"], .25)
+        self.assertEqual([result[k] for k in ("recall_pf_a", "recall_po_a", "recall_pf_b", "recall_po_b")],
+                         [.75, .25, .5, .25])
+        self.assertGreater(result["n_skipped"], 0)
+        varied = ([1] * 20, [1] * 10 + [0] * 10, [0] * 20,
+                  [1] * 5 + [0] * 15, [0] * 20,
+                  .5, .5, .5, .5, list(range(20)), 2000, 42)
+        ordinary = leak_contrast_bootstrap(*varied)
+        corrected = leak_contrast_bootstrap(*varied, alpha=.0125)
+        self.assertLess(corrected["ci"][0], ordinary["ci"][0])
+        self.assertGreater(corrected["ci"][1], ordinary["ci"][1])
+        self.assertEqual(corrected["alpha"], .0125)
+        same = leak_contrast_bootstrap(y, pf_a, po_a, pf_a, po_a,
+                                       .5, .5, .5, .5, [0, 1, 2, 3, 4, 5], 100, 2)
+        self.assertEqual((same["diff"], same["ci"]), (0., (0., 0.)))
+        for bad_args in [(y, pf_a[:-1], po_a, pf_b, po_b, .5, .5, .5, .5, [0]*6, 10, 1),
+                         (y, [np.nan]*6, po_a, pf_b, po_b, .5, .5, .5, .5, [0]*6, 10, 1),
+                         (y, pf_a, po_a, pf_b, po_b, np.nan, .5, .5, .5, [0]*6, 10, 1),
+                         (y, pf_a, po_a, pf_b, po_b, .5, .5, .5, .5, [0, 1, 2, 3, 4, np.nan], 10, 1)]:
+            with self.assertRaises(ValueError):
+                leak_contrast_bootstrap(*bad_args)

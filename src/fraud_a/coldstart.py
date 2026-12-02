@@ -12,6 +12,19 @@ def cold_start_mask(prior_count, k):
     return np.asarray(pd.Series(prior_count).le(k).fillna(False), dtype=bool)
 
 
+def cold_start_groups(prior_count, k):
+    """Classify observed counts; retain missing combinations as missing."""
+    counts = pd.Series(prior_count)
+    result = np.full(len(counts), None, dtype=object)
+    observed = counts.notna().to_numpy()
+    result[observed] = np.where(counts[observed].to_numpy(dtype=float) <= k, "cold", "warm")
+    return result
+
+
+def count_missing_combo(group):
+    return int(pd.isna(group).sum())
+
+
 def warmup_mask(times, t_start, warmup_seconds):
     """Identify rows to exclude before the end of the warmup interval."""
     return np.asarray(times) < t_start + warmup_seconds

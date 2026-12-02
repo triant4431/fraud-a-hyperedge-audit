@@ -4,6 +4,17 @@ from __future__ import annotations
 
 import pandas as pd
 
+SPLITS = {"main": (0.6, 0.2), "replication": (0.7, 0.15)}
+
+
+def scheme_boundaries(times: pd.Series, scheme: str) -> tuple[float, float]:
+    """Return timestamp boundaries for a named split scheme."""
+    try:
+        fractions = SPLITS[scheme]
+    except KeyError as exc:
+        raise ValueError(f"unknown split scheme: {scheme}") from exc
+    return time_boundaries(times, *fractions)
+
 
 def time_boundaries(times: pd.Series, train_frac: float, valid_frac: float) -> tuple[float, float]:
     t = times.sort_values(kind="mergesort").to_numpy()

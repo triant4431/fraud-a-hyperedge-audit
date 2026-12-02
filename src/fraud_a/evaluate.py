@@ -5,6 +5,28 @@ import numpy as np
 import pandas as pd
 
 
+MAIN_PAIR = ("card1", "DeviceInfo")
+SECONDARY_PAIRS = (("addr1", "DeviceInfo"), ("P_emaildomain", "DeviceInfo"),
+                   ("card1", "addr1"), ("card1", "P_emaildomain"))
+PAIR_ALPHA = 0.05
+
+
+def bonferroni_alpha(alpha, m):
+    """Return the per-comparison alpha for m comparisons."""
+    if not 0 < alpha < 1 or isinstance(m, (bool, np.bool_)) or not isinstance(m, (int, np.integer)) or m < 1:
+        raise ValueError("alpha must be in (0, 1) and m must be a positive integer")
+    return alpha / m
+
+
+def pair_alpha(a, b):
+    """Return the preregistered alpha for an ordered pair of keys."""
+    if (a, b) == MAIN_PAIR:
+        return PAIR_ALPHA
+    if (a, b) in SECONDARY_PAIRS:
+        return bonferroni_alpha(PAIR_ALPHA, len(SECONDARY_PAIRS))
+    raise ValueError("unknown ordered pair")
+
+
 def _inputs(y, *arrays):
     y = np.asarray(y)
     arrays = tuple(np.asarray(a) for a in arrays)
@@ -121,12 +143,45 @@ def paired_block_bootstrap(y, score_a, score_b, thr_a, thr_b, block_id, n_boot, 
             "n_blocks": len(blocks), "n_skipped": skipped}
 
 
+def leak_contrast_bootstrap(y, pf_a, po_a, pf_b, po_b, thr_pf_a, thr_po_a,
+                            thr_pf_b, thr_po_b, block_id, n_boot, seed, alpha=0.05):
+    """Bootstrap (recall PF_a - recall PO_a) - (recall PF_b - recall PO_b).
+
+    Thresholds are fixed from validation; all four models share each block resample.
+    """
+    y, *scores = _inputs(y, pf_a, po_a, pf_b, po_b)
+    scores = [_scores(score) for score in scores]
+    thresholds = (thr_pf_a, thr_po_a, thr_pf_b, thr_po_b)
+    if any(np.isnan(thr) for thr in thresholds):
+        raise ValueError("thresholds must not be NaN")
+    blocks = _blocks(block_id, len(y))
+    recalls = [rates_at_threshold(y, score, thr)["recall"]
+               for score, thr in zip(scores, thresholds)]
+    values = []
+    skipped = 0
+    for idx in _bootstrap_indices(blocks, n_boot, seed, alpha):
+        pos_idx = idx[y[idx] == 1]
+        if not len(pos_idx):
+            skipped += 1
+            continue
+        rs = [float((score[pos_idx] >= thr).mean())
+              for score, thr in zip(scores, thresholds)]
+        values.append((rs[0] - rs[1]) - (rs[2] - rs[3]))
+    return {"diff": (recalls[0] - recalls[1]) - (recalls[2] - recalls[3]),
+            "ci": _ci(values, alpha), "recall_pf_a": recalls[0],
+            "recall_po_a": recalls[1], "recall_pf_b": recalls[2],
+            "recall_po_b": recalls[3], "n_blocks": len(blocks),
+            "n_skipped": skipped, "alpha": alpha}
+
+
 def decide_h_a1(ci_low, ci_high, supported_if_ci_lower_gt=0.02, equivalence_band=0.01):
-    """Apply support, positive-but-small, equivalence, then inconclusive rules in order."""
+    """Apply support, equivalence, positive-but-uncertain, then inconclusive rules."""
+    if np.isnan(ci_low) or np.isnan(ci_high) or ci_low > ci_high:
+        raise ValueError("CI bounds must be ordered and not NaN")
     if ci_low > supported_if_ci_lower_gt:
         return "supported_ge_threshold"
-    if ci_low > 0:
-        return "leak_present_size_uncertain"
     if -equivalence_band <= ci_low and ci_high <= equivalence_band:
         return "no_practical_difference"
+    if ci_low > 0:
+        return "leak_present_size_uncertain"
     return "inconclusive"

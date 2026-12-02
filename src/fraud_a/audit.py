@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from . import evaluate, split
+from . import evaluate, split, keys as key_utils
 from .hyperedges import exposure_rate, future_exposure, multikey_neighbor_features
 
 
@@ -61,13 +61,15 @@ def run_leakage_audit(df, cfg, *, keys, window_s, base_feature_cols=(), model_fa
     """
     data, scfg, ecfg = cfg['data'], cfg['split'], cfg['eval']
     time, label, amount = data['time_col'], data['label_col'], data['amount_col']
-    t1, t2 = split.time_boundaries(df[time], scfg['train_frac'], scfg['valid_frac'])
+    t1, t2 = split.scheme_boundaries(df[time], 'main')
     groups = split.assign_split(df[time], t1, t2).to_numpy()
     train, valid, test = (groups == name for name in ('train', 'valid', 'test'))
     check_no_label_in_features(label, base_feature_cols, keys, (time, amount))
+    if 'card1+addr1' in keys:
+        df = key_utils.add_composite_keys(df)
     y = df[label].to_numpy()
     results, scores, thresholds = {}, {}, {}
-    for mode in ('pit', 'future'):
+    for mode in ('pit', 'pf'):
         features = multikey_neighbor_features(df, keys, window_s, mode, time_col=time, amount_col=amount)
         X = np.column_stack((df[list(base_feature_cols)].to_numpy(dtype=float), features.to_numpy(dtype=float)))
         model = model_factory() if model_factory is not None else NumpyLogisticRegression(seed=seed)
@@ -78,12 +80,12 @@ def run_leakage_audit(df, cfg, *, keys, window_s, base_feature_cols=(), model_fa
         rates = evaluate.rates_at_threshold(y[test], scores[mode], thresholds[mode])
         results[mode] = {**rates, 'ap': evaluate.average_precision(y[test], scores[mode]),
                          'threshold': thresholds[mode]}
-    boot = evaluate.paired_block_bootstrap(y[test], scores['future'], scores['pit'],
-        thresholds['future'], thresholds['pit'], evaluate.block_ids(df.loc[test, time], ecfg['block_seconds']), n_boot, seed)
+    boot = evaluate.paired_block_bootstrap(y[test], scores['pf'], scores['pit'],
+        thresholds['pf'], thresholds['pit'], evaluate.block_ids(df.loc[test, time], ecfg['block_seconds']), n_boot, seed)
     hyp = cfg['hypotheses']
     decision = evaluate.decide_h_a1(*boot['ci'], hyp['h_a1_supported_if_ci_lower_gt'], hyp['equivalence_band'])
     exposure = future_exposure(df, keys, window_s, time_col=time)
-    return {'pit': results['pit'], 'future': results['future'], 'bootstrap': boot,
+    return {'pit': results['pit'], 'future': results['pf'], 'pf': results['pf'], 'bootstrap': boot,
             'decision': decision, 'exposure_rate': exposure_rate(exposure.to_numpy()[test])}
 
 
@@ -113,6 +115,6 @@ def make_synthetic(n, seed, future_signal: bool):
             if follow(j):
                 card[j] = card[i]
                 amounts[j] = 1000.
-    return pd.DataFrame({'TransactionDT': t, 'TransactionAmt': amounts,
+    return pd.DataFrame({'TransactionID': np.arange(n), 'R_emaildomain': rng.integers(0, 1000, n), 'TransactionDT': t, 'TransactionAmt': amounts,
         'card1': card, 'DeviceInfo': rng.integers(0, 1000, n),
         'P_emaildomain': rng.integers(0, 1000, n), 'addr1': rng.integers(0, 1000, n), 'isFraud': y})

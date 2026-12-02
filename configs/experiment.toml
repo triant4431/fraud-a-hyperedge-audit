@@ -14,16 +14,21 @@ train_frac = 0.6
 valid_frac = 0.2                   # test = remaining 0.2
 same_time_rule = "exclude"         # rows sharing a timestamp never see each other
 
+[split.replication]
+train_frac = 0.7
+valid_frac = 0.15
+
 [keys]
-# entity keys for single-key aggregates and hyperedges (TBD at G2; candidates)
-single = ["card1", "DeviceInfo", "P_emaildomain", "addr1"]
+single = ["card1", "card1+addr1", "addr1", "P_emaildomain", "DeviceInfo"]
+multikey = ["card1", "addr1", "P_emaildomain", "DeviceInfo"]
+replication = ["card1", "addr1", "P_emaildomain", "R_emaildomain", "DeviceInfo", "card1+addr1"]
 
 [windows]
 seconds = [86400, 604800]          # 1 day, 7 days
 
 [cold_start]
-key = "card1"
-k = "TBD"                          # fixed at G2 from the training-period distribution
+key = "card1+addr1"
+k = 2                              # D1 is not used for cold-start grouping
 warmup_seconds = 604800            # rows in the first window are excluded from cold-start analysis
 
 [labels]

@@ -15,6 +15,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .keys import add_composite_keys
+
 _EPOCH = pd.Timestamp("2000-01-01")  # arbitrary anchor; only differences matter
 
 
@@ -52,6 +54,8 @@ def single_key_window_features(df: pd.DataFrame, key: str, window_s: int, *, tim
 
 def prior_count(df: pd.DataFrame, key: str, *, time_col: str) -> pd.Series:
     """Number of earlier rows (strictly earlier timestamp, unbounded history) with the same key."""
+    if key == "card1+addr1" and key not in df:
+        df = add_composite_keys(df)
     work = df[[key, time_col]].copy()
     res = pd.Series(np.nan, index=df.index, dtype="float64")
     work = work[work[key].notna()]
@@ -67,6 +71,8 @@ def prior_count(df: pd.DataFrame, key: str, *, time_col: str) -> pd.Series:
 
 def build_features(df: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     d = cfg["data"]
+    if "card1+addr1" in (*cfg["keys"]["single"], cfg["cold_start"]["key"]) and "card1+addr1" not in df and {"card1", "addr1"}.issubset(df.columns):
+        df = add_composite_keys(df)
     parts = []
     for key in cfg["keys"]["single"]:
         if key not in df.columns:

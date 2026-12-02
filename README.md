@@ -6,7 +6,7 @@ A leakage audit of multi-key hyperedge construction on the IEEE-CIS Fraud Detect
 
 ## Status (2026-12)
 - **Synthetic-only.** All tests and the grid smoke run use generated data (`fraud_a.audit.make_synthetic`). **No results on real data exist yet**, and nothing here claims any.
-- Week-1 skeleton of a tech report due 2027-02. Grid and LightGBM parameters are candidates (`configs/grid_lgbm.json`, `frozen_at_g2: false`).
+- Week-1 skeleton of a tech report due 2027-02. The run grid is frozen at G2 (`configs/grid_g2_frozen.json`, 91 runs); LightGBM parameters remain candidates.
 
 ## No data included
 This repository contains **no Kaggle data**, no derived features, and no row-level predictions. To reproduce on real data:
@@ -15,10 +15,10 @@ This repository contains **no Kaggle data**, no derived features, and no row-lev
 3. Follow `docs/DESKTOP-RUNBOOK.md`.
 
 ## Layout
-- `configs/experiment.toml` — time split 60/20/20, same-timestamp exclusion, keys, windows, evaluation and decision thresholds.
+- `configs/experiment.toml` — main time split 60/20/20 and replication split 70/15/15, same-timestamp exclusion, keys, windows, evaluation and decision thresholds.
 - `src/fraud_a/`
   - `split.py`, `pit_features.py`, `invariance.py`, `config.py` — time split, point-in-time features, future-data invariance check, config validation.
-  - `hyperedges.py` — multi-key neighbor features in `pit` (past-only) or `future` (±window) mode; future-exposure rate.
+  - `hyperedges.py` — multi-key neighbor features in `pit` (past-only), `pf` (past+future), or `fo` (future-only) mode; future-exposure rate.
   - `evaluate.py` — AP, threshold at 1% FPR chosen on validation, paired day-block bootstrap, H-A1 decision rule.
   - `coldstart.py` — cold-start masks and difference-in-differences skeleton.
   - `audit.py` — leakage audit, NumPy logistic baseline, synthetic generator.
@@ -28,6 +28,8 @@ This repository contains **no Kaggle data**, no derived features, and no row-lev
 ## Run
 ```bash
 python -m unittest discover -s tests -v
+python3 scripts/validate_grid.py configs/grid_g2_frozen.json
+python3 scripts/run_grid.py --dry-run
 python scripts/run_grid.py --backend numpy_logreg --synthetic 3000 --out out/smoke   # synthetic smoke
 python scripts/check_tracked.py --history                                          # before any push
 ```

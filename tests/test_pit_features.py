@@ -94,3 +94,11 @@ class TestPIT(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestCompositePIT(unittest.TestCase):
+    def test_build_composite_and_missing(self):
+        df = pd.DataFrame({'card1':[1,1,1], 'addr1':[2,2,np.nan], 'TransactionDT':[0,1,2], 'TransactionAmt':[1.,2.,3.]})
+        result = build_features(df, CFG)
+        self.assertEqual(result['pit_card1+addr1_prior_cnt'].iloc[1], 1)
+        self.assertTrue(np.isnan(result['pit_card1+addr1_prior_cnt'].iloc[2]))
+        self.assertNotIn('card1+addr1', df)
