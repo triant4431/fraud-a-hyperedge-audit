@@ -14,7 +14,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from fraud_a import evaluate, split, keys, grid as grid_module, data  # noqa: E402
+from fraud_a import evaluate, split, keys, coldstart, grid as grid_module, data  # noqa: E402
 from fraud_a.audit import NumpyLogisticRegression, check_no_label_in_features, make_synthetic  # noqa: E402
 from fraud_a.config import load_config  # noqa: E402
 from fraud_a.hyperedges import multikey_neighbor_features, replication_neighbor_features  # noqa: E402
@@ -102,13 +102,8 @@ def paired_analysis(preds, runs, cfg, file_end=None):
         if any(not all(np.array_equal(first[k], p[k]) for k in ("row", "y", "block", "time")) for p in items[1:]):
             raise ValueError("misaligned pair")
     def outcome(b):
-        try:
-            decision = evaluate.decide_h_a1(*b["ci"], h["h_a1_supported_if_ci_lower_gt"], h["equivalence_band"])
-            unavailable = False
-        except ValueError:
-            if not np.isnan(b["ci"]).any():
-                raise
-            decision, unavailable = "inconclusive", True
+        decision, unavailable = evaluate.decide_h_a1_or_unavailable(
+            *b["ci"], h["h_a1_supported_if_ci_lower_gt"], h["equivalence_band"])
         return {**b, "decision": decision, "ci_unavailable": unavailable}
     def calculate(items, windows, seed, contrast=False, alpha=.05):
         aligned(items)
@@ -157,6 +152,51 @@ def paired_analysis(preds, runs, cfg, file_end=None):
                 record.update(status="ok", **calculate([preds[rid] for rid in found], configurations[0]["windows_s"], seed, True, alpha))
             contrasts.append(record)
     return {"pairs": pairs, "contrasts": contrasts, "note": "Contrasts are reported per seed; pooling across seeds is not decided."}
+
+
+def json_safe(value):
+    """Convert NumPy values and nonfinite floats to strict JSON-compatible values."""
+    if isinstance(value, np.ndarray):
+        return json_safe(value.tolist())
+    if isinstance(value, np.generic):
+        return json_safe(value.item())
+    if isinstance(value, float):
+        return value if np.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(v) for v in value]
+    return value
+
+
+def cold_start_analysis(df, preds, runs, cfg):
+    """Compare raw and PIT models within cold and warm test groups per seed."""
+    records = []
+    main = [r for r in runs.values() if r['group'] == 'main' and r['run_id'] in preds]
+    for aug in main:
+        if aug['mode'] != 'pit' or not ((aug['feature_set'] == 'single' and aug['keys'] == ['card1'] and aug['windows_s'] == [86400]) or (aug['feature_set'] == 'multikey' and aug['keys'] == keys.MAIN_MULTIKEY_COLUMNS and aug['windows_s'] == [86400, 604800])):
+            continue
+        matches = [r for r in main if r['seed'] == aug['seed'] and r['feature_set'] == 'raw' and r['mode'] == 'none']
+        if not matches:
+            continue
+        if len(matches) != 1:
+            raise ValueError('ambiguous cold-start raw input')
+        base = matches[0]
+        pb, pa = preds[base['run_id']], preds[aug['run_id']]
+        if any(not np.array_equal(pb[k], pa[k]) for k in ('row', 'y', 'block', 'time')):
+            raise ValueError('misaligned cold-start inputs')
+        c = cfg['cold_start']
+        groups, counts = coldstart.cold_start_eval_groups(df, c['key'], cfg['data']['time_col'], c['k'], c['warmup_seconds'], rows=pb['row'])
+        boot = coldstart.did_block_bootstrap(pb['y'], pb['score'], pa['score'], float(pb['threshold']), float(pa['threshold']), groups, pb['block'], cfg['eval']['n_boot'], aug['seed'])
+        no_positives = [name for name in ('cold', 'warm') if not np.any((groups == name) & (pb['y'] == 1))]
+        ci_missing = not np.isfinite(boot['ci']).all()
+        record = {'seed': aug['seed'], 'feature_set': aug['feature_set'], 'base': base['run_id'], 'aug': aug['run_id'], 'counts': counts, **boot, 'unavailable': bool(no_positives) or ci_missing}
+        if no_positives:
+            record['reason'] = 'no positives in ' + ' and '.join(no_positives) + ' group'
+        elif ci_missing:
+            record['reason'] = 'no bootstrap samples with positives in both groups'
+        records.append(record)
+    return records
 
 
 def main():
@@ -217,7 +257,7 @@ def main():
             pred, res = run_one(df, r, cfg, a.backend, grid["lightgbm_params"], a.base_cols.split(","), file_end)
             res["run_seconds"] = round(time.time() - started, 3)
             (out / rid).mkdir()
-            (out / rid / "metrics.json").write_text(json.dumps(res, indent=2, default=float) + "\n")
+            (out / rid / "metrics.json").write_text(json.dumps(json_safe(res), indent=2, allow_nan=False) + "\n")
             np.savez(pred_dir / f"{rid}.npz", **pred)
             results.append(res)
             preds[rid] = pred
@@ -226,8 +266,9 @@ def main():
             failures.append({"run_id": rid, "error": repr(ex), "run_seconds": round(time.time() - started, 3)})
             print(f"{rid}: FAILED {ex!r}", flush=True)
     analysis = paired_analysis(preds, {r["run_id"]: r for r in runs}, cfg, file_end)
+    analysis["h_a2"] = cold_start_analysis(df, preds, {r["run_id"]: r for r in runs}, cfg)
     summary = {"grid_version": grid["version"], "grid_frozen": grid["frozen_at_g2"], "runs_sha256": grid.get("runs_sha256"), "backend": a.backend, "data": data_desc, "file_end": file_end, "pred_dir_local_only": str(pred_dir), "python": platform.python_version(), "numpy": np.__version__, "pandas": pd.__version__, "n_ok": len(results), "failures": failures, "rows": [{"run_id": x["run"]["run_id"], "scheme": x["scheme"], "file_end": x["file_end"], "n_complete_test_rows": x["n_complete_test_rows"], "test_all": x["test_all"], "test_complete": x["test_complete"], "run_seconds": x["run_seconds"]} for x in results], **analysis, "replication_f1_threshold": "not implemented"}
-    (out / "summary.json").write_text(json.dumps(summary, indent=2, default=float) + "\n")
+    (out / "summary.json").write_text(json.dumps(json_safe(summary), indent=2, allow_nan=False) + "\n")
     return 1 if failures else 0
 
 

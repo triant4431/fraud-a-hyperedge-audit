@@ -1,11 +1,8 @@
 """Label-free multi-key window neighborhoods.
 
-Sorting costs O(K n log n); enumeration costs O(C), where C is the sum of
-in-window candidates across keys (quadratic for dense groups). Future capped
-selection may sort each candidate list, adding O(sum c log c) work. Memory is
-O(K n + C) without a cap; with cap m it is O(K n m + n), including temporary
-candidate lists. A cap bounds stored links, not the cost of inspecting windows.
-Rows tied in distance under the future cap are ordered by time then input position.
+Uncapped single-key aggregation uses sorted bounds and prefix sums. Multi-key
+aggregation retains sorted groups and bounds, and materializes candidates for
+only one row at a time. Capped selection retains its bounded neighbor graph.
 """
 from __future__ import annotations
 
@@ -58,7 +55,7 @@ def _neighbors(df, keys, window_s, mode, time_col, cap=None):
     return neighbors, nkeys, hit
 
 
-def multikey_neighbor_features(df, keys, window_s, mode, *, time_col, amount_col, max_group_size=None):
+def _features_reference(df, keys, window_s, mode, *, time_col, amount_col, max_group_size=None):
     """Return union-based neighbor features; cap-hit fraction is in result.attrs.
 
     nkeys counts nonempty groups before truncation. Amount means ignore missing
@@ -79,6 +76,92 @@ def multikey_neighbor_features(df, keys, window_s, mode, *, time_col, amount_col
     return out
 
 
+def multikey_neighbor_features(df, keys, window_s, mode, *, time_col, amount_col, max_group_size=None):
+    """Aggregate uncapped windows without retaining the neighbor graph."""
+    if max_group_size is not None or not len(df) or not keys:
+        return _features_reference(df, keys, window_s, mode, time_col=time_col,
+                                   amount_col=amount_col, max_group_size=max_group_size)
+    normalized = "pf" if mode == "future" else mode
+    if normalized not in ("pit", "fo", "pf"):
+        raise ValueError("mode must be pit, fo, or pf")
+    if not np.isfinite(window_s) or window_s < 0:
+        raise ValueError("window_s must be finite and nonnegative")
+    times = np.asarray(df[time_col], dtype=float)
+    if not np.isfinite(times).all():
+        raise ValueError("times must be finite")
+    amounts = np.asarray(df[amount_col], dtype=float)
+    n = len(df)
+    counts = np.zeros(n, dtype=int)
+    multi = np.zeros(n, dtype=int)
+    nkeys = np.zeros(n, dtype=int)
+    means = np.full(n, np.nan)
+    # Store only O(keys * rows) bounds and sorted positions.
+    relations = []
+    for key in keys:
+        codes, _ = pd.factorize(df[key], sort=False)
+        valid = np.flatnonzero(codes >= 0)
+        ordered = valid[np.argsort(codes[valid], kind="stable")]
+        boundaries = np.flatnonzero(np.diff(codes[ordered])) + 1
+        groups = []
+        for positions in np.split(ordered, boundaries) if len(ordered) else []:
+            positions = positions[np.argsort(times[positions], kind="stable")]
+            ts = times[positions]
+            left = np.searchsorted(ts, ts - window_s, side="left")
+            pe = np.searchsorted(ts, ts, side="left")
+            fs = np.searchsorted(ts, ts, side="right")
+            right = np.searchsorted(ts, ts + window_s, side="right")
+            if normalized == "pit":
+                right = fs
+            elif normalized == "fo":
+                left = pe
+            sizes = pe - left + right - fs
+            nkeys[positions] += sizes > 0
+            if len(keys) == 1:
+                counts[positions] = sizes
+                vals = amounts[positions]
+                present = ~np.isnan(vals)
+                # Extended precision reduces cancellation in prefix differences.
+                sums = np.r_[np.longdouble(0), np.cumsum(np.where(present, vals, 0), dtype=np.longdouble)]
+                nums = np.r_[0, np.cumsum(present)]
+                total = sums[pe] - sums[left] + sums[right] - sums[fs]
+                number = nums[pe] - nums[left] + nums[right] - nums[fs]
+                group_means = np.full(len(positions), np.nan)
+                np.divide(total, number, out=group_means, where=number != 0)
+                means[positions] = group_means
+            else:
+                groups.append((positions, left, pe, fs, right))
+        if len(keys) > 1:
+            # Map each row to its two contiguous ranges in its sorted group.
+            lookup = [None] * n
+            for positions, left, pe, fs, right in groups:
+                for p, i in enumerate(positions):
+                    lookup[i] = (positions, left[p], pe[p], fs[p], right[p])
+            relations.append(lookup)
+    if len(keys) > 1:
+        # One row is a bounded batch; discard its candidates immediately.
+        for i in range(n):
+            slices = []
+            for lookup in relations:
+                item = lookup[i]
+                if item is not None:
+                    positions, left, pe, fs, right = item
+                    slices.extend((positions[left:pe], positions[fs:right]))
+            if slices:
+                candidates = np.concatenate(slices)
+                unique, multiplicity = np.unique(candidates, return_counts=True)
+                counts[i] = len(unique)
+                multi[i] = np.count_nonzero(multiplicity >= 2)
+                vals = amounts[unique]
+                vals = vals[~np.isnan(vals)]
+                if len(vals):
+                    means[i] = vals.mean()
+    prefix = f"he_{mode}_{window_s}s"
+    out = pd.DataFrame({prefix + "_n": counts, prefix + "_amt_mean": means,
+                        prefix + "_multikey_n": multi, prefix + "_nkeys": nkeys}, index=df.index)
+    out.attrs["cap_hit_fraction"] = 0.0
+    return out
+
+
 def future_exposure(df, keys, window_s, *, time_col):
     """Count distinct strictly later neighbors in the future window."""
     groups, _, _ = _neighbors(df, keys, window_s, "fo", time_col)
@@ -92,8 +175,8 @@ def exposure_rate(counts):
     return float((counts > 0).mean()) if len(counts) else float("nan")
 
 
-def replication_neighbor_features(df, keys, window_s, mode, *, time_col, id_col, amount_col,
-                                  per_relation_cap=10, total_cap=50):
+def _replication_features(df, keys, window_s, mode, *, time_col, id_col, amount_col,
+                                  per_relation_cap=10, total_cap=50, _reference=False):
     """Aggregate capped per-relation selections, then cap their distinct union.
 
     Relation counts describe the final retained union's selected relations.
@@ -142,7 +225,15 @@ def replication_neighbor_features(df, keys, window_s, mode, *, time_col, id_col,
             if mode == "pf":
                 candidates = np.concatenate((candidates, positions[future_start:right]))
             hit |= len(candidates) > per_relation_cap
-            candidates = sorted(candidates, key=lambda j: (abs(times[j] - times[i]), ids[j]))
+            if _reference:
+                candidates = sorted(candidates, key=lambda j: (abs(times[j] - times[i]), ids[j]))
+            elif len(candidates):
+                distances = np.abs(times[candidates] - times[i])
+                if len(candidates) > per_relation_cap:
+                    cutoff = np.partition(distances, per_relation_cap - 1)[per_relation_cap - 1]
+                    keep = distances <= cutoff
+                    candidates, distances = candidates[keep], distances[keep]
+                candidates = candidates[np.lexsort((ids[candidates], distances))]
             for j in candidates[:per_relation_cap]:
                 selected.setdefault(j, set()).add(key)
         ordered = sorted(selected, key=lambda j: (abs(times[j] - times[i]), ids[j]))
@@ -163,3 +254,11 @@ def replication_neighbor_features(df, keys, window_s, mode, *, time_col, id_col,
     out.attrs["per_relation_cap_hit_fraction"] = float(np.mean(relation_hits)) if relation_hits else 0.0
     out.attrs["total_cap_hit_fraction"] = float(np.mean(total_hits)) if total_hits else 0.0
     return out
+
+
+def replication_neighbor_features(df, keys, window_s, mode, **kwargs):
+    return _replication_features(df, keys, window_s, mode, **kwargs)
+
+
+def _replication_reference(df, keys, window_s, mode, **kwargs):
+    return _replication_features(df, keys, window_s, mode, _reference=True, **kwargs)

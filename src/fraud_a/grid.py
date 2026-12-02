@@ -55,6 +55,16 @@ def validate_grid(grid: dict) -> list[str]:
     if grid.get('frozen_at_g2') is not True: errors.append('frozen_at_g2 must be true')
     for name in ('lightgbm_params', 'notes'):
         if name not in grid: errors.append(f'missing {name}')
+    params = grid.get('lightgbm_params')
+    expected_params = {'objective': 'binary', 'learning_rate': 0.05, 'num_leaves': 63,
+                       'n_estimators': 2000, 'early_stopping_rounds': 100,
+                       'deterministic': True, 'num_threads': 8}
+    if not isinstance(params, dict):
+        errors.append('lightgbm_params must be an object')
+    else:
+        for name, value in expected_params.items():
+            if type(params.get(name)) is not type(value) or params.get(name) != value:
+                errors.append(f'lightgbm_params invalid {name}')
     runs = grid.get('runs')
     if not isinstance(runs, list):
         errors.append('runs must be a list')
@@ -77,7 +87,7 @@ def validate_grid(grid: dict) -> list[str]:
             errors.append(f'{label} has invalid run_id: {rid!r}')
         else: ids.append(rid)
         group, scheme = run.get('group'), run.get('scheme')
-        if scheme != ('replication' if group == 'replication' else 'main') or group not in GROUP_COUNTS:
+        if scheme != ('replication' if group == 'replication' else 'main') or not isinstance(group, str) or group not in GROUP_COUNTS:
             errors.append(f'{label} has invalid group/scheme')
         if run.get('model') != 'lightgbm': errors.append(f'{label} model must be lightgbm')
         feature, mode = run.get('feature_set'), run.get('mode')
@@ -92,8 +102,10 @@ def validate_grid(grid: dict) -> list[str]:
         if not isinstance(windows, list) or any(type(w) is not int for w in windows): errors.append(f'{label} windows_s must be a list of integers')
         if type(seed) is not int or seed not in range(5): errors.append(f'{label} invalid seed')
         expected_cap = {'per_relation': 10, 'total': 50} if scheme == 'replication' and feature != 'raw' else None
-        if cap != expected_cap: errors.append(f'{label} invalid cap')
+        if cap != expected_cap or (cap is not None and (not isinstance(cap, dict) or any(type(v) is not int for v in cap.values()))): errors.append(f'{label} invalid cap')
         try:
+            if not all(isinstance(v, str) for v in (group, scheme, feature, mode)) or not isinstance(keys, list) or not isinstance(windows, list) or not all(isinstance(k, str) for k in keys) or not all(type(w) is int for w in windows) or type(seed) is not int or (cap is not None and not isinstance(cap, dict)):
+                raise TypeError('invalid types')
             sig = _signature(group, scheme, feature, mode, keys, windows, seed, cap)
             hash(sig)
             signatures.append(sig)
@@ -130,17 +142,21 @@ def validate_grid(grid: dict) -> list[str]:
         invalid = set(remove) - remaining
         if invalid: errors.append(f'cut {stage} removes unknown or already removed ids: {sorted(invalid)}')
         if stage == 1:
-            wanted = {r.get('run_id') for r in valid_runs if r.get('group') == 'per_key' and r.get('seed') == 2}
+            wanted = {r.get('run_id') for r in valid_runs if isinstance(r.get('run_id'), str) and r.get('group') == 'per_key' and r.get('seed') == 2}
         elif stage == 2:
-            wanted = {r.get('run_id') for r in valid_runs if r.get('group') == 'per_key' and r.get('keys') == ['card1+addr1'] and r.get('mode') == 'fo' and r.get('seed') in (0, 1)}
+            wanted = {r.get('run_id') for r in valid_runs if isinstance(r.get('run_id'), str) and r.get('group') == 'per_key' and r.get('keys') == ['card1+addr1'] and r.get('mode') == 'fo' and r.get('seed') in (0, 1)}
         else:
-            wanted = {r.get('run_id') for r in valid_runs if r.get('group') == 'window_ablation'}
+            wanted = {r.get('run_id') for r in valid_runs if isinstance(r.get('run_id'), str) and r.get('group') == 'window_ablation'}
         if set(remove) != wanted: errors.append(f'cut {stage} removes the wrong runs')
         remaining -= set(remove)
         target = {1: 76, 2: 74, 3: 68}.get(stage)
         if target is None or type(cut.get('n_runs_after')) is not int or cut.get('n_runs_after') != target or len(remaining) != target:
             errors.append(f'cut {stage} has incorrect resulting size (got {len(remaining)})')
-    if grid.get('min_config') != {'n_runs': 68, 'must_keep': MUST_KEEP}: errors.append('invalid min_config')
-    protected = {r.get('run_id') for r in valid_runs if r.get('group') == 'replication' or (r.get('group') == 'per_key' and r.get('keys') in [[k] for k in ('card1', 'addr1', 'P_emaildomain', 'DeviceInfo')] and r.get('mode') in ('pit', 'pf', 'fo') and r.get('seed') in (0, 1))}
+    minimum = grid.get('min_config')
+    if (not isinstance(minimum, dict) or set(minimum) != {'n_runs', 'must_keep'}
+            or type(minimum.get('n_runs')) is not int or minimum.get('n_runs') != 68
+            or not isinstance(minimum.get('must_keep'), list) or minimum.get('must_keep') != MUST_KEEP):
+        errors.append('invalid min_config')
+    protected = {r.get('run_id') for r in valid_runs if isinstance(r.get('run_id'), str) and (r.get('group') == 'replication' or (r.get('group') == 'per_key' and r.get('keys') in [[k] for k in ('card1', 'addr1', 'P_emaildomain', 'DeviceInfo')] and r.get('mode') in ('pit', 'pf', 'fo') and r.get('seed') in (0, 1)))}
     if not protected <= remaining: errors.append(f'min_config protected runs removed: {sorted(protected - remaining)}')
     return errors

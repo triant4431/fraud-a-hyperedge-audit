@@ -185,3 +185,10 @@ def decide_h_a1(ci_low, ci_high, supported_if_ci_lower_gt=0.02, equivalence_band
     if ci_low > 0:
         return "leak_present_size_uncertain"
     return "inconclusive"
+
+
+def decide_h_a1_or_unavailable(ci_low, ci_high, supported_if_ci_lower_gt=0.02, equivalence_band=0.01):
+    """Apply the decision rule, marking undefined or inverted intervals unavailable."""
+    if np.isnan(ci_low) or np.isnan(ci_high) or ci_low > ci_high:
+        return "inconclusive", True
+    return decide_h_a1(ci_low, ci_high, supported_if_ci_lower_gt, equivalence_band), False

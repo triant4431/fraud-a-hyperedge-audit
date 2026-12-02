@@ -83,10 +83,10 @@ def run_leakage_audit(df, cfg, *, keys, window_s, base_feature_cols=(), model_fa
     boot = evaluate.paired_block_bootstrap(y[test], scores['pf'], scores['pit'],
         thresholds['pf'], thresholds['pit'], evaluate.block_ids(df.loc[test, time], ecfg['block_seconds']), n_boot, seed)
     hyp = cfg['hypotheses']
-    decision = evaluate.decide_h_a1(*boot['ci'], hyp['h_a1_supported_if_ci_lower_gt'], hyp['equivalence_band'])
+    decision, ci_unavailable = evaluate.decide_h_a1_or_unavailable(*boot['ci'], hyp['h_a1_supported_if_ci_lower_gt'], hyp['equivalence_band'])
     exposure = future_exposure(df, keys, window_s, time_col=time)
     return {'pit': results['pit'], 'future': results['pf'], 'pf': results['pf'], 'bootstrap': boot,
-            'decision': decision, 'exposure_rate': exposure_rate(exposure.to_numpy()[test])}
+            'decision': decision, 'ci_unavailable': ci_unavailable, 'exposure_rate': exposure_rate(exposure.to_numpy()[test])}
 
 
 def make_synthetic(n, seed, future_signal: bool):

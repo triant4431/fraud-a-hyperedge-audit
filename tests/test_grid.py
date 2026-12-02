@@ -43,6 +43,20 @@ class GridTests(unittest.TestCase):
                 mutate(grid)
                 self.assertTrue(validate_grid(grid))
 
+    def test_malformed_types(self):
+        import hashlib
+        mutations = [lambda g: next(r for r in g['runs'] if r['cap'])['cap'].update(per_relation=10.0),
+                     lambda g: g.update(lightgbm_params=None), lambda g: g['runs'][0].update(group=[]),
+                     lambda g: g['runs'][1].update(windows_s=[86400.0]),
+                     lambda g: g['runs'][0].update(seed=True), lambda g: g['runs'][0].update(keys='card1'),
+                     lambda g: g['runs'].__setitem__(0, []), lambda g: g.update(runs={}),
+                     lambda g: g.update(cut_order=None)]
+        for mutate in mutations:
+            g = copy.deepcopy(self.grid)
+            mutate(g)
+            g['runs_sha256'] = hashlib.sha256(json.dumps(g['runs'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            with self.subTest(mutation=mutate): self.assertTrue(validate_grid(g))
+
     def test_generator_determinism_and_overwrite_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'grid.json'

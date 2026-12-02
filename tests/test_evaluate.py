@@ -11,6 +11,12 @@ from fraud_a.evaluate import (MAIN_PAIR, SECONDARY_PAIRS, average_precision, blo
 
 
 class TestEvaluate(unittest.TestCase):
+    def test_unavailable_decision(self):
+        from fraud_a.evaluate import decide_h_a1_or_unavailable
+        self.assertEqual(decide_h_a1_or_unavailable(float('nan'), 1), ('inconclusive', True))
+        self.assertEqual(decide_h_a1_or_unavailable(1, 0), ('inconclusive', True))
+        self.assertEqual(decide_h_a1_or_unavailable(.03, .04), ('supported_ge_threshold', False))
+
     def test_ap_ties_and_perfect(self):
         rng = np.random.default_rng(7)
         for _ in range(30):

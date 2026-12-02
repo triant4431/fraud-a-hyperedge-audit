@@ -37,6 +37,14 @@ class TestAudit(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_leakage_audit(df, cfg, keys=['isFraud'], window_s=4000, base_feature_cols=['TransactionAmt'], n_boot=10)
 
+    def test_test_split_without_positives(self):
+        cfg = load_config(ROOT / 'configs/experiment.toml')
+        df = make_synthetic(300, 1, True)
+        df.loc[240:, 'isFraud'] = 0
+        result = run_leakage_audit(df, cfg, keys=['card1'], window_s=4000, n_boot=10)
+        self.assertEqual(result['decision'], 'inconclusive')
+        self.assertTrue(result['ci_unavailable'])
+
     def test_control_bursts_label_independent(self):
         # Control burst membership must not depend on labels: fraud rows can share cards.
         df = make_synthetic(20000, 3, False)

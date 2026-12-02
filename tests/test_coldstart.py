@@ -15,6 +15,15 @@ class TestColdStart(unittest.TestCase):
         np.testing.assert_array_equal(cold_start_mask(pd.Series([0, pd.NA], dtype="Int64"), 0), [True, False])
         np.testing.assert_array_equal(warmup_mask([9, 10, 11], 5, 5), [True, False, False])
 
+    def test_eval_groups_full_history_and_warmup(self):
+        from fraud_a.coldstart import cold_start_eval_groups
+        df = pd.DataFrame({'card1': [1, 1, 1, 1, 2], 'addr1': [2, 2, 2, 2, np.nan], 't': [0, 10, 10, 20, 20]})
+        groups, counts = cold_start_eval_groups(df, 'card1+addr1', 't', 2, 10)
+        self.assertEqual(list(groups), [None, 'cold', 'cold', 'warm', None])
+        self.assertEqual(counts, {'cold': 2, 'warm': 1, 'missing_combo': 1, 'excluded_warmup': 1})
+        selected, _ = cold_start_eval_groups(df, 'card1+addr1', 't', 0, 10, rows=[1, 3])
+        self.assertEqual(list(selected), ['warm', 'warm'])
+
     def test_did_and_bootstrap(self):
         y = [1, 1, 0, 1, 1, 0]
         base = [1, 0, 1, 1, 0, 0]

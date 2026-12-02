@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .pit_features import prior_count
 from .evaluate import _blocks, _bootstrap_indices, _ci, _inputs, _scores, rates_at_threshold
 
 
@@ -28,6 +29,28 @@ def count_missing_combo(group):
 def warmup_mask(times, t_start, warmup_seconds):
     """Identify rows to exclude before the end of the warmup interval."""
     return np.asarray(times) < t_start + warmup_seconds
+
+
+def cold_start_eval_groups(df, key_col, time_col, k, warmup_seconds, t_start=None, rows=None):
+    """Classify evaluation rows using strictly earlier counts from the full frame.
+
+    Missing combos and warmup exclusions are disjoint: missing combos take precedence.
+    ``rows`` selects positional rows, as in the runner's saved prediction indices.
+    """
+    prior = prior_count(df.reset_index(drop=True), key_col, time_col=time_col).to_numpy()
+    times = df[time_col].to_numpy()
+    if t_start is None:
+        t_start = df[time_col].min()
+    selected = np.arange(len(df)) if rows is None else np.arange(len(df))[rows]
+    prior, times = prior[selected], times[selected]
+    missing = pd.isna(prior)
+    warmup = ~missing & warmup_mask(times, t_start, warmup_seconds)
+    groups = cold_start_groups(prior, k)
+    groups[warmup] = None
+    return groups, {"cold": int(np.sum(groups == "cold")),
+                    "warm": int(np.sum(groups == "warm")),
+                    "missing_combo": int(missing.sum()),
+                    "excluded_warmup": int(warmup.sum())}
 
 
 def did_recall(y, score_base, score_aug, thr_base, thr_aug, group):
