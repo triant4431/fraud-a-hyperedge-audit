@@ -5,8 +5,9 @@ A leakage audit of multi-key hyperedge construction on the IEEE-CIS Fraud Detect
 (IEEE-CIS 사기 탐지 데이터에서 다중 키 하이퍼엣지 구성 시 미래 정보 누수가 성능을 부풀리는지 감사하는 연구 코드.)
 
 ## Status (2026-12)
-- **Synthetic-only.** All tests and the grid smoke run use generated data (`fraud_a.audit.make_synthetic`). **No results on real data exist yet**, and nothing here claims any.
-- Week-1 skeleton of a tech report due 2027-02. The run grid is frozen at G2 (`configs/grid_g2_frozen.json`, 91 runs); LightGBM parameters remain candidates.
+- The 91-run real-data experiment is complete; see the [aggregate results](docs/G2-results-20261202.md). Tests and the grid smoke run use generated data (`fraud_a.audit.make_synthetic`).
+- The technical report is due 2027-02-28. The run grid is frozen at G2 (`configs/grid_g2_frozen.json`, 91 runs).
+- See the [progress log](docs/PROGRESS.md) and [roadmap](docs/ROADMAP.md). The roadmap’s infrastructure-experience section is a proposal, not an adopted plan.
 
 ## No data included
 This repository contains **no Kaggle data**, no derived features, and no row-level predictions. To reproduce on real data:
