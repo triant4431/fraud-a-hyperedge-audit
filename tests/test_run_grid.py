@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+import types
 from pathlib import Path
 from unittest.mock import patch
 import numpy as np
@@ -20,6 +21,24 @@ def entry(mode='pit', key='card1', group='per_key', feature='single'):
 
 
 class TestRunGrid(unittest.TestCase):
+    def test_model_allowlist_and_longdouble(self):
+        params = json.loads((ROOT / 'configs/grid_g2_frozen.json').read_text())['lightgbm_params']
+        params['random_state'] = 99
+        with patch.dict(sys.modules, {'lightgbm': types.SimpleNamespace(LGBMClassifier=lambda **kw: kw)}):
+            model = run_grid.make_model('lightgbm', 7, params)
+        self.assertEqual(model['random_state'], 7)
+        self.assertEqual(model['n_estimators'], 2000)
+        self.assertEqual(run_grid.json_safe(np.longdouble('1.5')), 1.5)
+        self.assertEqual(run_grid.json_safe(np.array([1.5, np.inf], dtype=np.longdouble)), [1.5, None])
+        grid = json.loads((ROOT / 'configs/grid_g2_frozen.json').read_text())
+        grid['lightgbm_params'] = params
+        self.assertTrue(run_grid.grid_module.validate_grid(grid))
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+            path = Path(tmp) / 'bad.json'
+            path.write_text(json.dumps(grid))
+            with patch.object(sys, 'argv', ['run_grid', '--grid', str(path), '--dry-run']):
+                with self.assertRaises(SystemExit): run_grid.main()
+
     def setUp(self):
         self.cfg = load_config(ROOT / 'configs/experiment.toml')
         self.cfg['eval']['n_boot'] = 20
@@ -86,7 +105,7 @@ class TestRunGrid(unittest.TestCase):
 
     def test_main_grid_output_and_unavailable_strict_json(self):
         frozen = json.loads((ROOT / 'configs/grid_g2_frozen.json').read_text())
-        frozen['runs'] = [r for r in frozen['runs'] if r['group'] == 'main' and r['seed'] == 0 and (r['feature_set'] == 'raw' or (r['feature_set'] == 'single' and r['mode'] == 'pit'))]
+        frozen['runs'] = [r for r in frozen['runs'] if r['group'] == 'main' and r['seed'] == 0 and (r['feature_set'] == 'raw' or (r['feature_set'] in ('single', 'multikey') and r['mode'] == 'pit'))]
         def reject_constant(value):
             raise ValueError(value)
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
@@ -96,6 +115,7 @@ class TestRunGrid(unittest.TestCase):
             with patch.object(sys, 'argv', ['run_grid', '--grid', str(path), '--synthetic', '300', '--backend', 'numpy_logreg', '--out', str(out)]):
                 self.assertEqual(run_grid.main(), 0)
             summary = json.loads((out / 'summary.json').read_text(), parse_constant=reject_constant)
+            self.assertEqual({r['feature_set'] for r in summary['h_a2']}, {'single', 'multikey'})
             for r in frozen['runs']:
                 json.loads((out / r['run_id'] / 'metrics.json').read_text(), parse_constant=reject_constant)
             record = summary['h_a2'][0]

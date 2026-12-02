@@ -9,6 +9,44 @@ from fraud_a.hyperedges import (multikey_neighbor_features, _features_reference,
 
 
 class Equivalence(unittest.TestCase):
+    def test_extreme_single_windows(self):
+        for amounts in ([1., 1e24, 3.], [1e24, 1., 3.],
+                        [np.inf, 1., 3.], [np.nan, 1., 3.],
+                        [1e24, -1e24, 3., np.nan, 7.]):
+            df = pd.DataFrame({'t': range(len(amounts)), 'a': amounts, 'k': 'x'})
+            for mode in ('pit', 'fo', 'pf'):
+                with np.errstate(invalid='ignore'):
+                    actual = multikey_neighbor_features(df, ['k'], 1, mode, time_col='t', amount_col='a')
+                    expected = _features_reference(df, ['k'], 1, mode, time_col='t', amount_col='a')
+                self.compare(actual, expected)
+        for amounts, row in (([1., 1e24, 3.], 1), ([1e24, 1., 3.], 2), ([np.inf, 1., 3.], 2)):
+            df = pd.DataFrame({'t': range(3), 'a': amounts, 'k': 'x'})
+            self.assertEqual(multikey_neighbor_features(df, ['k'], 1, 'pit', time_col='t', amount_col='a').iloc[row, 1], 1.)
+
+    def test_key_collections(self):
+        df = pd.DataFrame({'t': [0, 1], 'a': [1., 2.], 'id': [0, 1], 'k1': ['a', 'a'], 'k2': ['b', 'b']})
+        for function, kw in ((multikey_neighbor_features, {}), (replication_neighbor_features, {'id_col': 'id'})):
+            def run(keys):
+                return function(df, keys, 2, 'pf', time_col='t', amount_col='a', **kw)
+            expected = run(['k1', 'k2'])
+            for collection in (('k1', 'k2'), pd.Index(['k1', 'k2']), np.array(['k1', 'k2'])):
+                self.compare(run(collection), expected)
+            for collection in ([], ['k1', 'k1']):
+                with self.assertRaises(ValueError): run(collection)
+
+    def test_random_extreme_amounts(self):
+        rng = np.random.default_rng(981)
+        for _ in range(20):
+            amounts = rng.choice([np.nan, np.inf, -np.inf, 1e24, -1e24, 1., 3.], 35)
+            df = pd.DataFrame({'t': np.arange(len(amounts)), 'a': amounts, 'k': 'x'})
+            with np.errstate(invalid='ignore'):
+                self.compare(multikey_neighbor_features(df, ['k'], 1, 'pit', time_col='t', amount_col='a'),
+                             _features_reference(df, ['k'], 1, 'pit', time_col='t', amount_col='a'))
+        # Opposing infinities in the same window follow the reference's NaN mean.
+        df = pd.DataFrame({'t': [0, 1, 2], 'a': [np.inf, 0., -np.inf], 'k': 'x'})
+        with np.errstate(invalid='ignore'):
+            self.assertTrue(np.isnan(multikey_neighbor_features(df, ['k'], 2, 'pf', time_col='t', amount_col='a').iloc[1, 1]))
+
     def compare(self, a, b):
         self.assertEqual(a.attrs, b.attrs)
         self.assertTrue(a.index.equals(b.index))

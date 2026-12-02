@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
-from fraud_a.grid import apply_cuts, validate_grid
+from fraud_a.grid import apply_cuts, validate_grid, FROZEN_LIGHTGBM_PARAMS
 
 
 class GridTests(unittest.TestCase):
@@ -18,6 +18,7 @@ class GridTests(unittest.TestCase):
         cls.grid = json.loads(cls.path.read_text())
 
     def test_current_file_and_cuts(self):
+        self.assertEqual(self.grid['lightgbm_params'], FROZEN_LIGHTGBM_PARAMS)
         self.assertEqual(validate_grid(self.grid), [])
         self.assertEqual([len(apply_cuts(self.grid, n)) for n in range(4)], [91, 76, 74, 68])
 
@@ -33,6 +34,8 @@ class GridTests(unittest.TestCase):
             'seed': lambda g: g['runs'][1].update(seed=9),
             'frozen': lambda g: g.update(frozen_at_g2=False),
             'hash': lambda g: g.update(runs_sha256='0' * 64),
+            'extra model parameter': lambda g: g['lightgbm_params'].update(random_state=99),
+            'missing model parameter': lambda g: g['lightgbm_params'].pop('objective'),
             'stage size': lambda g: g['cut_order'][0].update(n_runs_after=75),
             'unknown cut': lambda g: g['cut_order'][0]['remove'].append('unknown'),
             'protected cut': protected,

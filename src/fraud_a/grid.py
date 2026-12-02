@@ -9,6 +9,10 @@ from .keys import MAIN_KEYS, MAIN_MULTIKEY_COLUMNS, REPLICATION_KEYS
 FIELDS = {'run_id', 'group', 'scheme', 'model', 'feature_set', 'mode', 'keys', 'windows_s', 'seed', 'cap'}
 GROUP_COUNTS = {'main': 25, 'per_key': 45, 'window_ablation': 6, 'replication': 15}
 MUST_KEEP = ['per_key conditions pit/pf/fo for card1, addr1, P_emaildomain, DeviceInfo', 'all 15 replication runs']
+FROZEN_LIGHTGBM_PARAMS = {'objective': 'binary', 'learning_rate': 0.05, 'num_leaves': 63,
+                          'n_estimators': 2000, 'early_stopping_rounds': 100,
+                          'deterministic': True, 'num_threads': 8,
+                          'note': 'TBD at G2; early stopping on validation PR-AUC only'}
 
 
 def _signature(group, scheme, feature, mode, keys, windows, seed, cap):
@@ -56,12 +60,12 @@ def validate_grid(grid: dict) -> list[str]:
     for name in ('lightgbm_params', 'notes'):
         if name not in grid: errors.append(f'missing {name}')
     params = grid.get('lightgbm_params')
-    expected_params = {'objective': 'binary', 'learning_rate': 0.05, 'num_leaves': 63,
-                       'n_estimators': 2000, 'early_stopping_rounds': 100,
-                       'deterministic': True, 'num_threads': 8}
+    expected_params = FROZEN_LIGHTGBM_PARAMS
     if not isinstance(params, dict):
         errors.append('lightgbm_params must be an object')
     else:
+        if params.keys() != expected_params.keys():
+            errors.append('lightgbm_params must contain exactly the frozen keys')
         for name, value in expected_params.items():
             if type(params.get(name)) is not type(value) or params.get(name) != value:
                 errors.append(f'lightgbm_params invalid {name}')

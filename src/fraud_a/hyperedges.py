@@ -1,6 +1,6 @@
 """Label-free multi-key window neighborhoods.
 
-Uncapped single-key aggregation uses sorted bounds and prefix sums. Multi-key
+Uncapped single-key aggregation uses sorted bounds and direct sums. Multi-key
 aggregation retains sorted groups and bounds, and materializes candidates for
 only one row at a time. Capped selection retains its bounded neighbor graph.
 """
@@ -8,6 +8,30 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+
+
+def _normalize_keys(keys):
+    keys = tuple(keys)
+    if not keys or any(not isinstance(key, str) for key in keys) or len(set(keys)) != len(keys):
+        raise ValueError('keys must be nonempty, unique strings')
+    return keys
+
+
+def _range_sums(values, starts, ends):
+    """Sum independent half-open ranges, with bounded index buffers."""
+    values = np.append(values, 0.)
+    result = np.zeros(len(starts), dtype=float)
+    for offset in range(0, len(starts), 16384):
+        a, b = starts[offset:offset + 16384], ends[offset:offset + 16384]
+        valid = a < b
+        if not valid.any():
+            continue
+        indices = np.empty(2 * valid.sum(), dtype=np.intp)
+        indices[::2] = a[valid]
+        indices[1::2] = b[valid]
+        with np.errstate(invalid='ignore', over='ignore'):
+            result[offset:offset + len(a)][valid] = np.add.reduceat(values, indices)[::2]
+    return result
 
 
 def _neighbors(df, keys, window_s, mode, time_col, cap=None):
@@ -78,7 +102,8 @@ def _features_reference(df, keys, window_s, mode, *, time_col, amount_col, max_g
 
 def multikey_neighbor_features(df, keys, window_s, mode, *, time_col, amount_col, max_group_size=None):
     """Aggregate uncapped windows without retaining the neighbor graph."""
-    if max_group_size is not None or not len(df) or not keys:
+    keys = _normalize_keys(keys)
+    if max_group_size is not None or not len(df):
         return _features_reference(df, keys, window_s, mode, time_col=time_col,
                                    amount_col=amount_col, max_group_size=max_group_size)
     normalized = "pf" if mode == "future" else mode
@@ -120,10 +145,10 @@ def multikey_neighbor_features(df, keys, window_s, mode, *, time_col, amount_col
                 counts[positions] = sizes
                 vals = amounts[positions]
                 present = ~np.isnan(vals)
-                # Extended precision reduces cancellation in prefix differences.
-                sums = np.r_[np.longdouble(0), np.cumsum(np.where(present, vals, 0), dtype=np.longdouble)]
+                vals = np.where(present, vals, 0.)
                 nums = np.r_[0, np.cumsum(present)]
-                total = sums[pe] - sums[left] + sums[right] - sums[fs]
+                with np.errstate(invalid='ignore', over='ignore'):
+                    total = _range_sums(vals, left, pe) + _range_sums(vals, fs, right)
                 number = nums[pe] - nums[left] + nums[right] - nums[fs]
                 group_means = np.full(len(positions), np.nan)
                 np.divide(total, number, out=group_means, where=number != 0)
@@ -257,7 +282,7 @@ def _replication_features(df, keys, window_s, mode, *, time_col, id_col, amount_
 
 
 def replication_neighbor_features(df, keys, window_s, mode, **kwargs):
-    return _replication_features(df, keys, window_s, mode, **kwargs)
+    return _replication_features(df, _normalize_keys(keys), window_s, mode, **kwargs)
 
 
 def _replication_reference(df, keys, window_s, mode, **kwargs):

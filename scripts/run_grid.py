@@ -44,7 +44,7 @@ def make_model(backend, seed, params):
     if backend == "numpy_logreg":
         return NumpyLogisticRegression(seed=seed)
     import lightgbm as lgb  # desktop only
-    p = {k: v for k, v in params.items() if k not in ("note", "n_estimators", "early_stopping_rounds")}
+    p = {k: params[k] for k in ("objective", "learning_rate", "num_leaves", "deterministic", "num_threads")}
     return lgb.LGBMClassifier(n_estimators=params["n_estimators"], random_state=seed, verbose=-1, **p)
 
 
@@ -138,7 +138,7 @@ def paired_analysis(preds, runs, cfg, file_end=None):
             alpha = evaluate.pair_alpha(a, b)
             found = []
             for key, mode in ((a, "pf"), (a, "pit"), (b, "pf"), (b, "pit")):
-                matches = [rid for rid, r in runs.items() if r["group"] == "per_key" and r["seed"] == seed and r["keys"] == [key] and r["mode"] == mode and rid in preds]
+                matches = [rid for rid, r in runs.items() if r["group"] == "per_key" and r["seed"] == seed and tuple(r["keys"]) == (key,) and r["mode"] == mode and rid in preds]
                 if len(matches) > 1: raise ValueError("ambiguous contrast input")
                 found.append(matches[0] if matches else None)
             record = {"keys": [a, b], "seed": seed, "alpha": alpha, "inputs": found}
@@ -157,7 +157,9 @@ def paired_analysis(preds, runs, cfg, file_end=None):
 def json_safe(value):
     """Convert NumPy values and nonfinite floats to strict JSON-compatible values."""
     if isinstance(value, np.ndarray):
-        return json_safe(value.tolist())
+        return json_safe((value.astype(float) if np.issubdtype(value.dtype, np.floating) else value).tolist())
+    if isinstance(value, np.floating):
+        return json_safe(float(value))
     if isinstance(value, np.generic):
         return json_safe(value.item())
     if isinstance(value, float):
@@ -174,7 +176,7 @@ def cold_start_analysis(df, preds, runs, cfg):
     records = []
     main = [r for r in runs.values() if r['group'] == 'main' and r['run_id'] in preds]
     for aug in main:
-        if aug['mode'] != 'pit' or not ((aug['feature_set'] == 'single' and aug['keys'] == ['card1'] and aug['windows_s'] == [86400]) or (aug['feature_set'] == 'multikey' and aug['keys'] == keys.MAIN_MULTIKEY_COLUMNS and aug['windows_s'] == [86400, 604800])):
+        if aug['mode'] != 'pit' or not ((aug['feature_set'] == 'single' and tuple(aug['keys']) == ('card1',) and aug['windows_s'] == [86400]) or (aug['feature_set'] == 'multikey' and tuple(aug['keys']) == tuple(keys.MAIN_MULTIKEY_COLUMNS) and aug['windows_s'] == [86400, 604800])):
             continue
         matches = [r for r in main if r['seed'] == aug['seed'] and r['feature_set'] == 'raw' and r['mode'] == 'none']
         if not matches:
