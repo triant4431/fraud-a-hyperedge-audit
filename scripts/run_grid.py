@@ -47,7 +47,7 @@ def make_model(backend, seed, params):
     return NativeLGBM(params, seed)
 
 
-def run_one(df, run, cfg, backend, params, base_cols, file_end=None):
+def run_one(df, run, cfg, backend, params, base_cols, file_end=None, return_diagnostics=False):
     d, s, e = cfg["data"], cfg["split"], cfg["eval"]
     check_no_label_in_features(d["label_col"], base_cols, run["keys"], (d["time_col"], d["amount_col"]))
     keys.validate_keys(run["keys"], run["scheme"])
@@ -77,12 +77,30 @@ def run_one(df, run, cfg, backend, params, base_cols, file_end=None):
                 "ap": evaluate.average_precision(y[te][mask], st[mask])}
     pred = {"row": np.flatnonzero(te), "y": y[te], "score": st, "threshold": np.float64(thr),
             "time": times, "block": np.asarray(evaluate.block_ids(times, e["block_seconds"]))}
-    return pred, {"run": run, "backend": backend, "scheme": run["scheme"], "file_end": end,
+    result = {"run": run, "backend": backend, "scheme": run["scheme"], "file_end": end,
             **({"best_iteration": m.best_iteration, "lightgbm_version": m.lightgbm_version} if backend == "lightgbm" else {}),
             "n_complete_test_rows": int(complete.sum()), "n_features": X.shape[1], "feature_cols": list(X.columns),
             "n": {"train": int(tr.sum()), "valid": int(va.sum()), "test": int(te.sum()), "test_pos": int(y[te].sum())},
             "threshold_valid_fpr": thr, "test_all": metrics(np.ones(len(times), dtype=bool)),
             "test_complete": metrics(complete), "fit_seconds": round(time.time() - t0, 3)}
+    if not return_diagnostics:
+        return pred, result
+    gain = np.asarray(m.gain_importance()) if backend == "lightgbm" else np.zeros(X.shape[1])
+    # Retain all neighbor-count columns (including relation counts, proxies for saturation)
+    # plus the eight highest gain features, in original feature order.
+    top = set(np.argsort(-gain, kind="stable")[:8].tolist())
+    selected = [i for i, col in enumerate(X.columns) if i in top or col.endswith(("_n", "_nkeys")) or "cap" in col.lower()]
+    cols = [str(X.columns[i]) for i in selected]
+    valid_times = df.loc[va, d["time_col"]].to_numpy()
+    diag = {"valid_row": np.flatnonzero(va), "valid_y": y[va], "valid_score": sv,
+            "valid_time": valid_times, "valid_block": evaluate.block_ids(valid_times, e["block_seconds"]),
+            **{"test_" + k: v for k, v in pred.items() if k != "threshold"},
+            "test_complete": complete, "valid_features": X.iloc[np.flatnonzero(va), selected].to_numpy(dtype=np.float32),
+            "test_features": X.iloc[np.flatnonzero(te), selected].to_numpy(dtype=np.float32),
+            "diagnostic_feature_cols": np.asarray(cols), "feature_cols": np.asarray(X.columns, dtype=str),
+            "gain_importance": gain, "best_iteration": getattr(m, "best_iteration", None),
+            "t1": t1, "t2": t2}
+    return pred, result, diag
 
 
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")

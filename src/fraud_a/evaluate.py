@@ -78,6 +78,47 @@ def threshold_at_fpr(y_valid, score_valid, fpr):
     return float(np.nextafter(neg[allowed], np.inf))
 
 
+def threshold_at_f1(y_valid, score_valid):
+    """Maximize validation F1 over distinct scores, breaking ties upward."""
+    y, score = _inputs(y_valid, score_valid)
+    score = _scores(score)
+    if not len(y):
+        raise ValueError("inputs must be non-empty")
+    positives = int(y.sum())
+    if not positives:
+        return float("inf")
+    order = np.argsort(-score, kind="stable")
+    ys, ss = y[order], score[order]
+    ends = np.r_[np.flatnonzero(ss[1:] != ss[:-1]), len(y) - 1]
+    counts = np.cumsum(ys)[ends]
+    best_num, best_den, best_threshold = -1, 1, None
+    for end, tp in zip(ends, counts):
+        num, den = 2 * int(tp), int(end) + 1 + positives
+        if num * best_den > best_num * den:
+            best_num, best_den, best_threshold = num, den, float(ss[end])
+    return best_threshold
+
+
+def classification_at_threshold(y, score, threshold):
+    """Return confusion counts and positive-class metrics at a fixed cutoff."""
+    y, score = _inputs(y, score)
+    score = _scores(score)
+    if not len(y) or np.isnan(threshold):
+        raise ValueError("inputs must be non-empty and threshold must not be NaN")
+    flagged = score >= threshold
+    tp = int(np.sum(flagged & (y == 1)))
+    fp = int(np.sum(flagged & (y == 0)))
+    fn = int(np.sum(~flagged & (y == 1)))
+    tn = int(np.sum(~flagged & (y == 0)))
+    n = tp + fp
+    return {"tp": tp, "fp": fp, "fn": fn, "tn": tn, "n_flagged": n,
+            "precision": tp / n if n else float("nan"),
+            "recall": tp / (tp + fn) if tp + fn else float("nan"),
+            "fpr": fp / (fp + tn) if fp + tn else float("nan"),
+            "f1": 2 * tp / (2 * tp + fp + fn) if n and 2 * tp + fp + fn else 0.0,
+            "prevalence": (tp + fn) / len(y)}
+
+
 def rates_at_threshold(y, score, thr):
     """Recall and FPR at score >= thr; undefined rates are NaN."""
     y, score = _inputs(y, score)

@@ -115,3 +115,24 @@ class TestEvaluate(unittest.TestCase):
                          (y, pf_a, po_a, pf_b, po_b, .5, .5, .5, .5, [0, 1, 2, 3, 4, np.nan], 10, 1)]:
             with self.assertRaises(ValueError):
                 leak_contrast_bootstrap(*bad_args)
+
+class TestF1Selection(unittest.TestCase):
+    def test_ties_and_equal_max(self):
+        from fraud_a.evaluate import threshold_at_f1, classification_at_threshold
+        self.assertEqual(threshold_at_f1([1, 0, 1], [.9, .8, .8]), .8)
+        self.assertEqual(threshold_at_f1([1, 0, 0, 1], [.9, .8, .7, .6]), .9)
+        self.assertEqual(threshold_at_f1([0, 1, 1], [.5, .5, .5]), .5)
+        self.assertEqual(threshold_at_f1([0, 0], [.2, .8]), float('inf'))
+        r = classification_at_threshold([1, 0, 1, 0], [.9, .8, .4, .3], .5)
+        self.assertEqual((r['tp'], r['fp'], r['fn'], r['tn'], r['n_flagged']), (1, 1, 1, 1, 2))
+        self.assertEqual((r['precision'], r['recall'], r['fpr'], r['f1'], r['prevalence']), (.5, .5, .5, .5, .5))
+        r = classification_at_threshold([1, 0], [.9, .1], float('inf'))
+        self.assertEqual(r['f1'], 0); self.assertTrue(np.isnan(r['precision']))
+        from fraud_a.evaluate import threshold_at_fpr
+        valid_y, valid_score = [1, 0, 1, 0], [.9, .7, .6, .1]
+        selected = (threshold_at_f1(valid_y, valid_score), threshold_at_fpr(valid_y, valid_score, .5))
+        classification_at_threshold([1, 0], [.1, .9], selected[0])
+        classification_at_threshold([0, 1], [.8, .2], selected[0])
+        self.assertEqual(selected, (threshold_at_f1(valid_y, valid_score), threshold_at_fpr(valid_y, valid_score, .5)))
+        for y, score in [([], []), ([2], [.1]), ([1], [float('nan')])]:
+            with self.assertRaises(ValueError): threshold_at_f1(y, score)

@@ -44,3 +44,7 @@ class NativeLGBM:
         probabilities = np.asarray(self.model.predict(np.asarray(X, dtype=np.float32),
                                                       num_iteration=self.best_iteration))
         return np.column_stack((1 - probabilities, probabilities))
+
+    def gain_importance(self):
+        """Gain in input feature order at the selected iteration."""
+        return self.model.feature_importance(importance_type="gain", iteration=self.best_iteration)
